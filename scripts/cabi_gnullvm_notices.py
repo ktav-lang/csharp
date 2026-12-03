@@ -170,7 +170,7 @@ def verify_inputs(items, mapping, document, target):
         raise ValueError('C ABI SDK bytes or retained objects differ from reviewed profile')
 
 
-def verify(evidence, binary, target):
+def verify(evidence, binary, target, expected_source):
     spec = importlib.util.spec_from_file_location('cabi_notice_scanner', Path(__file__).with_name('check_embedded_notices.py'))
     scanner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(scanner)
@@ -197,7 +197,7 @@ def verify(evidence, binary, target):
     inputs = json.loads(read(evidence / 'link-input-fingerprints.json', MAX_FILE))
     verify_inputs(inputs, mapping, document, target)
     provenance = json.loads(read(evidence / 'source-provenance.json', MAX_FILE))
-    if provenance['sdk_archive_sha256'] != SDK_SHA or provenance['source_ref'] != '85ae0b1a1fbb67460ac501099ef0739797f786d6':
+    if provenance['sdk_archive_sha256'] != SDK_SHA or provenance['source_ref'] != expected_source:
         raise ValueError('C ABI source/SDK identity differs')
     report = {'target': target, 'binary_sha256': identity['binary_sha256'], 'notice_sha256': hashlib.sha256(notice).hexdigest(), 'catalog_sha256': CATALOG_SHA, 'sdk_inputs': len(expected['sdk_inputs']), 'retained_runtime_objects': len(expected['retained_objects']), 'source_records': len(document['source_files']), 'scope': 'Actual C ABI DLL resource and target-specific SDK input/source-grant binding; not NAPI compatibility, other targets or historical published artifact clearance.'}
     (evidence / 'native-runtime-verification.json').write_text(json.dumps(report, sort_keys=True, indent=2) + '\n', encoding='utf-8')
@@ -207,7 +207,7 @@ def verify(evidence, binary, target):
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == 'prepare':
         prepare(Path(sys.argv[2]), sys.argv[3])
-    elif len(sys.argv) == 5 and sys.argv[1] == 'verify':
-        verify(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    elif len(sys.argv) == 6 and sys.argv[1] == 'verify':
+        verify(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5])
     else:
-        raise SystemExit('usage: cabi_gnullvm_notices.py prepare EVIDENCE TARGET | verify EVIDENCE BINARY TARGET')
+        raise SystemExit('usage: cabi_gnullvm_notices.py prepare EVIDENCE TARGET | verify EVIDENCE BINARY TARGET EXPECTED_SOURCE_REF')

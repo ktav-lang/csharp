@@ -39,7 +39,7 @@ def patch(data):
     original = ET.fromstring(data)
     if original.tag != 'Project':
         raise ValueError('unexpected managed project format')
-    if [node.text for node in original.iter('TargetFrameworks')] != ['net8.0;netstandard2.0'] or [node.text for node in original.iter('Version')] != ['0.8.1']:
+    if [node.text for node in original.iter('TargetFrameworks')] != ['net8.0;netstandard2.0'] or [node.text for node in original.iter('Version')] != ['0.9.0']:
         raise ValueError('managed frameworks or version require review')
     references = [(group, node) for group in original for node in group if node.tag == 'PackageReference' and node.get('Include') == PLATFORM]
     if len(references) > 1:

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       source-ref:
-        description: Exact reviewed original C# 0.8.1 source
+        description: Exact candidate C# source commit
         required: true
         type: string
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_REF: ${{ inputs.source-ref || '85ae0b1a1fbb67460ac501099ef0739797f786d6' }}
+  SOURCE_REF: ${{ inputs.source-ref }}
 
 jobs:
   cabi-gnullvm:
@@ -49,7 +49,7 @@ jobs:
           profile = Path('ci/rust-compiler-notices.json').read_bytes()
           if hashlib.sha256(profile).hexdigest() != '39cbf18420d5e0c0a35fb2d5e5fbed4db755488ea0ca11414944ead9fbabab92':
               raise SystemExit('compiler profile differs')
-          files = ['crates/cabi/build.rs', 'scripts/prepare_cabi_notices.py', 'scripts/cargo_notice_bundle.py', 'scripts/collect_cargo_notices.py', 'scripts/check_embedded_notices.py', 'ci/about.toml', 'ci/test_embedded_notices.py', 'scripts/rust_compiler_notices.py', 'ci/rust-compiler-notices.json', 'ci/test_rust_compiler_notices.py', 'scripts/cabi_gnullvm_notices.py', 'ci/licenses/cabi-gnullvm-runtime.json', 'ci/test_cabi_gnullvm_notices.py', 'ci/csharp-windows-gnu.lock']
+          files = ['crates/cabi/build.rs', 'scripts/prepare_cabi_notices.py', 'scripts/cargo_notice_bundle.py', 'scripts/collect_cargo_notices.py', 'scripts/check_embedded_notices.py', 'ci/about.toml', 'ci/test_embedded_notices.py', 'scripts/rust_compiler_notices.py', 'ci/rust-compiler-notices.json', 'ci/test_rust_compiler_notices.py', 'scripts/cabi_gnullvm_notices.py', 'ci/licenses/cabi-gnullvm-runtime.json', 'ci/test_cabi_gnullvm_notices.py']
           files.extend(item['path'] for item in json.loads(profile)['materials'])
           for name in files:
               destination = stage / name
@@ -73,8 +73,8 @@ jobs:
               raise SystemExit('unexpected C# candidate source')
           source = Path('crates/cabi/src/lib.rs')
           original = source.read_bytes()
-          if hashlib.sha256(original).hexdigest() != '71079d8947c5554110f8d8b4cc6f77bd621ebe2fbc7d30704f44d365117d3043':
-              raise SystemExit('original C# C ABI source differs')
+          if hashlib.sha256(original).hexdigest() != '94a6baf22ac79692b6ebd8d6473ece567d733db7a15fb0d8908c90a84744bc0f':
+              raise SystemExit('candidate C# C ABI source differs from the reviewed source commit')
           stage = Path(os.environ['RUNNER_TEMP']) / 'cabi-gnullvm-tools'
           overlay = ['crates/cabi/build.rs', 'crates/cabi/src/lib.rs']
           baseline = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() if Path(name).is_file() else None for name in overlay}
@@ -86,18 +86,18 @@ jobs:
                       raise SystemExit('existing C# build hook requires review')
                   shutil.copyfile(path, destination)
           hook = b'include!(concat!(env!("OUT_DIR"), "/native_notices.rs"));'
-          if hook in original:
-              raise SystemExit('unexpected original notice overlay')
-          source.write_bytes(original + bytes([10, 10]) + hook + bytes([10]))
+          if original.count(hook) != 1:
+              raise SystemExit('candidate must contain exactly one committed notice hook')
           protected = ['Cargo.toml', 'crates', 'src', 'tests', 'examples', '*.props', '*.targets', '*.sln', 'global.json', 'root-docs']
           changed = set(subprocess.check_output(['git', 'diff', '--name-only', '--', *protected], text=True).splitlines())
           changed.update(subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '--', *protected], text=True).splitlines())
-          if changed != set(overlay):
-              raise SystemExit('C# candidate changed protected source beyond notice metadata')
-          lock = Path('ci/csharp-windows-gnu.lock').read_bytes()
-          if hashlib.sha256(lock).hexdigest() != 'a7066ecc92727ae12c3905cbf1a2b73266da609773356f725e931682381b7a8b':
-              raise SystemExit('reviewed C# lock differs')
-          Path('Cargo.lock').write_bytes(lock)
+          if changed:
+              raise SystemExit('unexpected changes to protected candidate source: ' + repr(sorted(changed)))
+          import tomllib
+          core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
+          rev = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
+          if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev:
+              raise SystemExit('candidate core is not the pinned 0.9 git core (ABI 2)')
           record = {name: {'baseline_sha256': baseline[name], 'compiled_sha256': hashlib.sha256(Path(name).read_bytes()).hexdigest()} for name in overlay}
           (Path(os.environ['RUNNER_TEMP']) / 'cabi-gnullvm-source-overlay.json').write_text(json.dumps(record, sort_keys=True, indent=2) + '\n', encoding='utf-8')
       - uses: actions/setup-python@v5
@@ -127,9 +127,10 @@ jobs:
           import sys
           import tomllib
           from pathlib import Path
+          rev = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
           core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
-          if len(core) != 1 or core[0]['version'] != '0.8.1' or core[0]['checksum'] != '7140dfe2fa6c320e74768cd6a637828c2d26f81746254f4fcd805f3993bd3fd5':
-              raise SystemExit('original registry core identity differs')
+          if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev:
+              raise SystemExit('candidate core is not the pinned 0.9 git core (ABI 2)')
           evidence = Path(os.environ['RUNNER_TEMP']) / 'cabi-gnullvm-evidence'
           subprocess.run([sys.executable, 'scripts/prepare_cabi_notices.py', str(evidence)], check=True)
           for name in ['LICENSE-MIT', 'LICENSE-APACHE']:
@@ -183,7 +184,7 @@ jobs:
               raise SystemExit('candidate compiler missing')
           evidence = root / 'cabi-gnullvm-evidence'
           (evidence / 'compiler-version.txt').write_bytes(subprocess.check_output([str(compiler), '--version']))
-          record = {'source_ref': os.environ['SOURCE_REF'], 'tooling_ref': os.environ['GITHUB_SHA'], 'target': os.environ['CABI_TARGET'], 'sdk_archive_sha256': checksum.hexdigest(), 'sdk_source': url, 'notice_overlay': json.loads((root / 'cabi-gnullvm-source-overlay.json').read_text(encoding='utf-8')), 'coverage': 'Original C# 0.8.1 C ABI GNU candidate; separate host-language consumers required before production integration. No historical asset clearance.'}
+          record = {'source_ref': os.environ['SOURCE_REF'], 'tooling_ref': os.environ['GITHUB_SHA'], 'target': os.environ['CABI_TARGET'], 'sdk_archive_sha256': checksum.hexdigest(), 'sdk_source': url, 'notice_overlay': json.loads((root / 'cabi-gnullvm-source-overlay.json').read_text(encoding='utf-8')), 'coverage': 'C# 0.9.0 C ABI GNU candidate from the exact source commit with the pinned git core (ABI 2); separate host-language consumers required before production integration. No historical asset clearance.'}
           (evidence / 'source-provenance.json').write_text(json.dumps(record, sort_keys=True, indent=2) + '\n', encoding='utf-8')
           key = 'CARGO_TARGET_' + os.environ['CABI_TARGET'].upper().replace('-', '_') + '_LINKER'
           flags = ['-C', 'target-feature=+crt-static', '-C', 'link-arg=-Wl,-Map,' + (evidence / 'native-link.map').as_posix(), '-C', 'link-arg=-Wl,--reproduce=' + (root / 'cabi-gnullvm-link.tar').as_posix()]
@@ -233,9 +234,9 @@ jobs:
           if not imports or not all(os_import(name) for name in imports):
               raise SystemExit('C ABI candidate imports a non-OS runtime DLL: ' + repr(imports))
           exports = re.findall(rb'^\s*Name: (ktav_[^\r\n]+)\s*$', pe, re.M)
-          expected_exports = {b'ktav_loads', b'ktav_loads_strict', b'ktav_dumps', b'ktav_dumps_force_strings', b'ktav_emit_canonical', b'ktav_format', b'ktav_canonical_from_source', b'ktav_free', b'ktav_version', b'ktav_abi_version'}
-          if len(exports) != 10 or set(exports) != expected_exports:
-              raise SystemExit('original callable C ABI export set differs')
+          expected_exports = {b'ktav_loads', b'ktav_loads_strict', b'ktav_dumps', b'ktav_dumps_force_strings', b'ktav_emit_canonical', b'ktav_format', b'ktav_canonical_from_source', b'ktav_free', b'ktav_version', b'ktav_abi_version', b'ktav_edit_value', b'ktav_edit_value_segments', b'ktav_insert_value', b'ktav_insert_value_segments', b'ktav_remove_value', b'ktav_remove_value_segments', b'ktav_rename_key', b'ktav_rename_key_segments'}
+          if len(exports) != 18 or set(exports) != expected_exports:
+              raise SystemExit('candidate C ABI export set differs from the ABI 2 surface')
           if len(re.findall(rb'^\s*Name: KTAV_THIRD_PARTY_NOTICES\s*$', pe, re.M)) != 1:
               raise SystemExit('C ABI notice static export missing')
           link_map = evidence / 'native-link.map'
@@ -293,7 +294,7 @@ jobs:
               raise SystemExit('candidate changed the reviewed Cargo lock')
           result = {'target': os.environ['CABI_TARGET'], 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'map_sha256': hashlib.sha256(link_map.read_bytes()).hexdigest(), 'machine': int(os.environ['CABI_MACHINE']), 'imports': imports, 'exports': [name.decode('ascii') for name in exports], 'sdk_legal_files': len(legal), 'coverage': 'Actual PE/input identity; source-bound runtime/resource verification is recorded separately in native-runtime-verification.json.'}
           (evidence / 'native-verification.json').write_text(json.dumps(result, sort_keys=True, indent=2) + '\n', encoding='utf-8')
-          subprocess.run([sys.executable, '-I', 'scripts/cabi_gnullvm_notices.py', 'verify', str(evidence), str(binary), os.environ['CABI_TARGET']], check=True)
+          subprocess.run([sys.executable, '-I', 'scripts/cabi_gnullvm_notices.py', 'verify', str(evidence), str(binary), os.environ['CABI_TARGET'], os.environ['SOURCE_REF']], check=True)
       - name: Load the actual x64 C ABI with SDK paths removed
         if: matrix.target == 'x86_64-pc-windows-gnullvm'
         shell: python
@@ -452,6 +453,8 @@ jobs:
     name: Stage verified GNU raw and RID / ${{ matrix.settings.rid }}
     needs: [cabi-gnullvm, dotnet-consumers]
     runs-on: ubuntu-latest
+    env:
+      SOURCE_REF: ${{ inputs.source-ref }}
     strategy:
       fail-fast: false
       matrix:
@@ -475,7 +478,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -I scripts/stage_csharp_gnu_release.py "$RUNNER_TEMP/csharp-gnu-delivered" "$RUNNER_TEMP/csharp-gnu-release" '${{ matrix.settings.target }}'
+          python -I scripts/stage_csharp_gnu_release.py "$RUNNER_TEMP/csharp-gnu-delivered" "$RUNNER_TEMP/csharp-gnu-release" '${{ matrix.settings.target }}' "$SOURCE_REF"
       - uses: actions/upload-artifact@v4
         with:
           name: release-asset-${{ matrix.settings.rid }}

@@ -26,7 +26,7 @@ namespace Ktav;
 internal static class NativeLoader
 {
     /// <summary>Version of <c>ktav_cabi</c> this build expects. Bump per release.</summary>
-    public const string LibVersion = "0.8.1";
+    public const string LibVersion = "0.9.0";
 
     /// <summary>
     /// ABI shape version this build requires (<c>ktav_abi_version()</c>).
@@ -193,7 +193,7 @@ namespace Ktav;
 
 internal static class NativeLoader
 {
-    public const string LibVersion = "0.8.1";
+    public const string LibVersion = "0.9.0";
     public const int ExpectedAbiVersion = 2;
     public static void EnsureRegistered() { /* no-op on netstandard2.0 */ }
 }

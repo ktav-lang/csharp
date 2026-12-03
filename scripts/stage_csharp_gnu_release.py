@@ -7,11 +7,11 @@ import shutil
 import subprocess
 import sys
 
-SOURCE = '85ae0b1a1fbb67460ac501099ef0739797f786d6'
+REV = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
 TARGETS = {'x86_64-pc-windows-gnullvm': 'ktav_cabi-windows-amd64.dll', 'aarch64-pc-windows-gnullvm': 'ktav_cabi-windows-arm64.dll'}
 
 
-def stage(evidence, output, target):
+def stage(evidence, output, target, source_ref):
     if target not in TARGETS or output.exists():
         raise ValueError('reviewed target and new release directory required')
     binary = evidence / 'ktav_cabi.dll'
@@ -21,10 +21,17 @@ def stage(evidence, output, target):
     runtime = json.loads((evidence / 'native-runtime-verification.json').read_bytes())
     source = json.loads((evidence / 'source-provenance.json').read_bytes())
     bundle = json.loads((evidence / 'NOTICE.json').read_bytes())
-    if source['source_ref'] != SOURCE or source['target'] != target or runtime['target'] != target or runtime['binary_sha256'] != report['binary_sha256']:
+    if source['source_ref'] != source_ref or source['target'] != target or runtime['target'] != target or runtime['binary_sha256'] != report['binary_sha256']:
         raise ValueError('source-bound GNU producer identity differs')
-    if source['sdk_archive_sha256'] != 'fd5462b7f5d93b2ff981fcd3f9c7e427e47f3203c64ea91c27bcc444eebd74cd' or hashlib.sha256((evidence / 'Cargo.lock').read_bytes()).hexdigest() != 'a7066ecc92727ae12c3905cbf1a2b73266da609773356f725e931682381b7a8b':
-        raise ValueError('reviewed SDK or original C# lock differs')
+    if source['sdk_archive_sha256'] != 'fd5462b7f5d93b2ff981fcd3f9c7e427e47f3203c64ea91c27bcc444eebd74cd':
+        raise ValueError('reviewed SDK differs')
+    evidence_lock = (evidence / 'Cargo.lock').read_bytes()
+    if evidence_lock != Path('Cargo.lock').read_bytes():
+        raise ValueError('evidence lock differs from the checked-out candidate Cargo.lock')
+    import tomllib
+    core = [item for item in tomllib.loads(evidence_lock.decode('utf-8'))['package'] if item['name'] == 'ktav']
+    if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + REV + '#' + REV:
+        raise ValueError('candidate core is not the pinned 0.9 git core (ABI 2)')
     compiler = bundle['rust_compiler_builtins']
     runtimes = bundle['non_cargo_runtimes']
     if compiler['profile_sha256'] != '39cbf18420d5e0c0a35fb2d5e5fbed4db755488ea0ca11414944ead9fbabab92' or len(compiler['materials']) != 14 or compiler['compiler_builtins_license'] != 'MIT AND Apache-2.0 WITH LLVM-exception':
@@ -42,7 +49,7 @@ def stage(evidence, output, target):
     asset = output / TARGETS[target]
     shutil.copyfile(binary, asset)
     shutil.copyfile(evidence / 'NOTICE.json', output / (asset.name + '.NOTICE.json'))
-    manifest = {**report, 'binary': asset.name, 'source_ref': SOURCE, 'tooling_ref': source['tooling_ref'], 'target': target, 'sdk_archive_sha256': source['sdk_archive_sha256'], 'coverage': 'GNU native distribution role; original metadata hook only. Complete runtime and compiler grant texts remain embedded and in the adjacent NOTICE.json. No historical asset repair.'}
+    manifest = {**report, 'binary': asset.name, 'source_ref': source_ref, 'tooling_ref': source['tooling_ref'], 'target': target, 'sdk_archive_sha256': source['sdk_archive_sha256'], 'coverage': 'GNU native distribution role from the exact candidate source with the pinned git core (ABI 2); original metadata hook only. Complete runtime and compiler grant texts remain embedded and in the adjacent NOTICE.json. No historical asset repair.'}
     (output / (asset.name + '.NOTICE.manifest.json')).write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
     if asset.read_bytes() != binary.read_bytes():
         raise ValueError('staged release DLL differs')
@@ -59,6 +66,6 @@ def stage(evidence, output, target):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4:
-        raise SystemExit('usage: stage_csharp_gnu_release.py EVIDENCE NEW_OUTPUT TARGET')
-    stage(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    if len(sys.argv) != 5:
+        raise SystemExit('usage: stage_csharp_gnu_release.py EVIDENCE NEW_OUTPUT TARGET EXPECTED_SOURCE_REF')
+    stage(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4])

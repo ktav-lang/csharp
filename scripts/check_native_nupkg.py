@@ -107,7 +107,7 @@ def verify(package, staging, project, source_ref):
             raise ValueError('expected one nuspec')
         document = ET.fromstring(member(archive, specs[0], 1024 * 1024))
         versions = [node.text for node in document.iter() if node.tag.rsplit('}', 1)[-1] == 'version']
-        if versions != ['0.8.1']:
+        if versions != ['0.9.0']:
             raise ValueError('NuGet project version changed')
     return {'schema_version': 1, 'source_ref': source_ref, 'package': package.name, 'package_sha256': sha(package.read_bytes()), 'runtimes': records}
 
@@ -119,7 +119,7 @@ def main():
         directory, staging, project = map(Path, sys.argv[1:4])
         source_ref = sys.argv[4]
         tag = os.environ.get('RELEASE_TAG', '')
-        if tag and tag != 'v0.8.1':
+        if tag and tag != 'v0.9.0':
             raise ValueError('release tag does not match NuGet project version')
         packages = list(directory.glob('*.nupkg'))
         if len(packages) != 1:

@@ -150,12 +150,11 @@ jobs:
         with:
           tool: cargo-zigbuild
 
-      - name: Verify published Rust core provenance
+      - name: Verify pinned Rust core provenance
         shell: bash
         run: |
           set -euo pipefail
           cargo generate-lockfile
-          cargo update -p ktav --precise 0.8.1
           python3 - <<'PY'
           import tomllib
           with open('Cargo.lock', 'rb') as source:
@@ -163,15 +162,17 @@ jobs:
           core = [package for package in packages if package['name'] == 'ktav']
           if len(core) != 1:
               raise SystemExit('expected exactly one ktav core')
+          rev = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
           expected = {
-              'version': '0.8.1',
-              'source': 'registry+https://github.com/rust-lang/crates.io-index',
-              'checksum': '7140dfe2fa6c320e74768cd6a637828c2d26f81746254f4fcd805f3993bd3fd5',
+              'version': '0.9.0',
+              'source': 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev,
           }
           for field, value in expected.items():
               if core[0].get(field) != value:
                   raise SystemExit(f'ktav {field} mismatch: {core[0].get(field)!r}')
-          print('published ktav 0.8.1 core provenance verified')
+          if core[0].get('checksum') is not None:
+              raise SystemExit('git-pinned core must not carry a registry checksum')
+          print('pinned ktav 0.9.0 core provenance verified (git rev, C ABI 2)')
           PY
 
       - uses: taiki-e/install-action@v2
