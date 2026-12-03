@@ -26,7 +26,7 @@ class NativeNugetTest(unittest.TestCase):
         self.payloads = {
             'LICENSE-MIT': b'MIT terms', 'LICENSE-APACHE': b'Apache terms',
             'lib/net8.0/Ktav.dll': b'MZmanaged', 'lib/netstandard2.0/Ktav.dll': b'MZmanaged',
-            'Ktav.nuspec': b'<package><metadata><version>0.8.1</version></metadata></package>',
+            'Ktav.nuspec': b'<package><metadata><version>0.9.0</version></metadata></package>',
         }
         for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
             (self.root / name).write_bytes(self.payloads[name])
@@ -57,7 +57,7 @@ class NativeNugetTest(unittest.TestCase):
         return bytes(header) + checker.embedded.MARKER + len(compressed).to_bytes(8, 'little') + compressed
 
     def package(self):
-        path = self.root / 'Ktav.0.8.1.nupkg'
+        path = self.root / 'Ktav.0.9.0.nupkg'
         with zipfile.ZipFile(path, 'w') as archive:
             for name, value in self.payloads.items():
                 archive.writestr(name, value)

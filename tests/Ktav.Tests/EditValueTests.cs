@@ -265,6 +265,26 @@ public class EditValueTests
             $"a: [\n    {value}\n    {{untouched: [1, 2]}}\n]\n");
     }
 
+    [Test]
+    public void NestedObjectReplacementPreservesVerbatimLeadingSpaces()
+    {
+        // Reference etalon (Rust 1f7c717): the string keeps four spaces before
+        // `four` and six before `six` with LF value separators; only the
+        // structural markers are re-indented, never the data lines.
+        var replacement = new KtavObject(new[]
+        {
+            new KeyValuePair<string, KtavValue>("text", S("    four\n      six")),
+        });
+        Check(
+            "a: {\n    x: 1\n    value: old\n}\n",
+            new[] { "a", "value" }, replacement,
+            "a: {\n    x: 1\n    value: {\n        text: ((\n    four\n      six\n        ))\n    }\n}\n");
+        Check(
+            "a: {\r\n    x: 1\r\n    value: old\r\n}\r\n",
+            new[] { "a", "value" }, replacement,
+            "a: {\r\n    x: 1\r\n    value: {\r\n        text: ((\r\n    four\r\n      six\r\n        ))\r\n    }\r\n}\r\n");
+    }
+
     // ------------------------------------------------------------------
     // Promoted siblings / pairs / root (9–12)
     // ------------------------------------------------------------------

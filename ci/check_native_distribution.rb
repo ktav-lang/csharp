@@ -48,7 +48,10 @@ stager = File.read('scripts/stage_csharp_gnu_release.py')
 end
 caller = YAML.load_file('.github/workflows/native-distribution-check.yml').fetch('jobs').fetch('native-distribution')
 abort 'wrong native CI caller' unless caller.fetch('uses') == path
-abort 'native CI source is not published C# 0.8.1' unless caller.fetch('with').fetch('source-ref') == '85ae0b1a1fbb67460ac501099ef0739797f786d6'
+native_ci_source = caller.fetch('with').fetch('source-ref')
+pinned_expression = '${{ github.event.pull_request.head.sha }}'
+abort 'native CI source must be an exact commit SHA or the checkout expression' unless native_ci_source == pinned_expression || (native_ci_source.is_a?(String) && native_ci_source.match?(/\A[0-9a-f]{40}\z/))
+abort 'native CI source must not replay the historical 0.8.1 evidence pin as new proof' if native_ci_source == '85ae0b1a1fbb67460ac501099ef0739797f786d6'
 release = YAML.load_file('.github/workflows/release.yml').fetch('jobs')
 producer = release.fetch('build-native')
 abort 'production build differs from CI' unless producer.fetch('uses') == path && producer.fetch('with').fetch('source-ref') == '${{ github.sha }}'

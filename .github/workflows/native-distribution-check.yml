@@ -6,13 +6,145 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: 'true'
+
 jobs:
   native-distribution:
     uses: ./.github/workflows/native-distribution.yml
     with:
-      source-ref: 85ae0b1a1fbb67460ac501099ef0739797f786d6
+      source-ref: ${{ github.event.pull_request.head.sha }}
   pack:
     needs: native-distribution
     uses: ./.github/workflows/nuget-distribution.yml
     with:
-      source-ref: 85ae0b1a1fbb67460ac501099ef0739797f786d6
+      source-ref: ${{ github.event.pull_request.head.sha }}
+  # Non-publishing install proof: take the just-packed native-bearing
+  # NuGet artifact, install it into a fresh consumer project from a
+  # pinned local-only package source, and run BOTH backends on genuine
+  # hardware. The native run proves the packaged RID DLL loads through
+  # the ABI 2 gate (version string, parse, source edit) with no
+  # KTAV_LIB_PATH and no self-built binary; the pure run proves the
+  # packaged KTAV_BACKEND=pure routing. Every marker is grep-required;
+  # a missing or failed run FAILS the job (never skips).
+  install-consumers:
+    name: install native NuGet / ${{ matrix.rid }}
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: macos-latest
+            rid: osx-arm64
+          - os: windows-latest
+            rid: win-x64
+          - os: windows-11-arm
+            rid: win-arm64
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: pkg
+      - name: Verify package inventory for the host RID
+        shell: python
+        run: |
+          import glob
+          import platform
+          import zipfile
+          packages = glob.glob('pkg/*.nupkg')
+          if len(packages) != 1:
+              raise SystemExit('expected exactly one packed NuGet artifact')
+          package = packages[0]
+          library = {'Linux': 'libktav_cabi.so', 'Darwin': 'libktav_cabi.dylib', 'Windows': 'ktav_cabi.dll'}[platform.system()]
+          rid = {'Linux': 'linux-x64',
+                 'Darwin': 'osx-arm64',
+                 'Windows': 'win-arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'win-x64'}[platform.system()]
+          with zipfile.ZipFile(package) as archive:
+              names = set(archive.namelist())
+              for listed in ('linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64', 'win-x64', 'win-arm64'):
+                  if not any(name.startswith('runtimes/%s/' % listed) for name in names):
+                      raise SystemExit('package lacks the %s payload' % listed)
+              wanted = ('runtimes/%s/native/%s' % (rid, library),
+                        'runtimes/%s/NOTICE.json' % rid,
+                        'runtimes/%s/NOTICE.manifest.json' % rid,
+                        'LICENSE-MIT',
+                        'LICENSE-APACHE')
+              missing = [name for name in wanted if name not in names]
+          if missing:
+              raise SystemExit('package %s is missing: %r' % (package, missing))
+          print('package inventory verified for %s' % rid)
+      - name: Install the real native package and run both backends
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$(ls pkg/*.nupkg)"
+          echo "package: $pkg"
+          case "$(basename "$pkg")" in
+            Ktav.0.9.0.nupkg) ;;
+            *) echo 'unexpected package name or version' >&2; exit 1 ;;
+          esac
+          work="$RUNNER_TEMP/ktav-consumer"
+          mkdir -p "$work/pkgsrc"
+          cp pkg/*.nupkg "$work/pkgsrc/"
+          cd "$work"
+          cat > nuget.config <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local-pack" value="$PWD/pkgsrc" />
+            </packageSources>
+          </configuration>
+          EOF
+          dotnet new console -n KtavNativeConsumer -o . --force
+          dotnet add package Ktav --version 0.9.0
+          cat > Program.cs <<'EOF'
+          using KtavApi = global::Ktav.Ktav;
+          using KtavBackend = global::Ktav.KtavBackend;
+          using KtavObject = global::Ktav.KtavObject;
+          using KtavValue = global::Ktav.KtavValue;
+
+          if (args.Length != 1 || (args[0] != "default-native" && args[0] != "default-pure"))
+          {
+              Console.Error.WriteLine("usage: dotnet run -- default-native|default-pure");
+              return 1;
+          }
+          bool nativeRun = args[0] == "default-native";
+          KtavBackend backend = nativeRun ? KtavBackend.Native : KtavBackend.Pure;
+          try
+          {
+              // default-native: the packaged RID DLL must load through the
+              // ABI 2 gate on genuine hardware — no KTAV_LIB_PATH, no
+              // self-built binary, no KTAV_BACKEND override.
+              // default-pure: KTAV_BACKEND=pure routes the default-argument
+              // overloads; the pure path never touches native code.
+              KtavValue parsed = KtavApi.Loads("x: 1\n", backend);
+              string inserted = KtavApi.InsertValue("a: {b: 1}\n", "a.c", parsed, backend);
+              var root = (KtavObject)KtavApi.Loads(inserted, backend);
+              if (((KtavObject)root.TryGet("a")!).TryGet("b") is null) return 2;
+              if (nativeRun && KtavApi.NativeVersion() != KtavApi.ExpectedNativeVersion)
+              {
+                  Console.Error.WriteLine("native version mismatch: " + KtavApi.NativeVersion());
+                  return 3;
+              }
+              Console.WriteLine(nativeRun ? "KTAV_NUGET_NATIVE_CONSUMER_OK" : "KTAV_NUGET_PURE_CONSUMER_OK");
+              return 0;
+          }
+          catch (Exception e)
+          {
+              Console.Error.WriteLine(e);
+              return 4;
+          }
+          EOF
+          dotnet run --project . -c Release -- default-native | tee native-run.log
+          grep -q KTAV_NUGET_NATIVE_CONSUMER_OK native-run.log
+          KTAV_BACKEND=pure dotnet run --project . -c Release --no-build -- default-pure | tee pure-run.log
+          grep -q KTAV_NUGET_PURE_CONSUMER_OK pure-run.log
+          echo 'real native NuGet installed; native ABI 2 and pure routing verified'

@@ -61,6 +61,44 @@ public sealed class PureInsertValueRegressionTests
     }
 
     [Test]
+    public void NestedVerbatimLeadingSpacesSurviveInsertCrlfAndNative()
+    {
+        const string lfSource = "a: {\n    x: 1\n}\n";
+        const string lfExpected = "a: {\n    x: 1\n    value: {\n        text: ((\n    four\n      six\n        ))\n    }\n}\n";
+        const string crlfSource = "a: {\r\n    x: 1\r\n}\r\n";
+        const string crlfExpected = "a: {\r\n    x: 1\r\n    value: {\r\n        text: ((\r\n    four\r\n      six\r\n        ))\r\n    }\r\n}\r\n";
+        var value = new KtavObject(new[]
+        {
+            new System.Collections.Generic.KeyValuePair<string, KtavValue>("text", S("    four\n      six"))
+        });
+        var lf = Ktav.InsertValue(lfSource, "a.value", value, Pure);
+        Assert.That(lf, Is.EqualTo(lfExpected));
+        var crlf = Ktav.InsertValue(crlfSource, "a.value", value, Pure);
+        Assert.That(crlf, Is.EqualTo(crlfExpected));
+        foreach (var (output, backend) in new[] { (lf, Pure), (crlf, Pure) })
+        {
+            var parent = (KtavObject)((KtavObject)Ktav.Loads(output, backend)).TryGet("a")!;
+            var inserted = (KtavObject)parent.TryGet("value")!;
+            Assert.That(((KtavInteger)parent.TryGet("x")!).ToInt64(), Is.EqualTo(1L));
+            Assert.That(((KtavString)inserted.TryGet("text")!).Value, Is.EqualTo("    four\n      six"));
+        }
+        if (TestPaths.CabiBuilt())
+        {
+            var lfNative = Ktav.InsertValueSegments(lfSource, new[] { "a", "value" }, value, KtavBackend.Native);
+            Assert.That(lfNative, Is.EqualTo(lfExpected));
+            var crlfNative = Ktav.InsertValueSegments(crlfSource, new[] { "a", "value" }, value, KtavBackend.Native);
+            Assert.That(crlfNative, Is.EqualTo(crlfExpected));
+            foreach (var output in new[] { lfNative, crlfNative })
+            {
+                var parent = (KtavObject)((KtavObject)Ktav.Loads(output, Pure)).TryGet("a")!;
+                var inserted = (KtavObject)parent.TryGet("value")!;
+                Assert.That(((KtavInteger)parent.TryGet("x")!).ToInt64(), Is.EqualTo(1L));
+                Assert.That(((KtavString)inserted.TryGet("text")!).Value, Is.EqualTo("    four\n      six"));
+            }
+        }
+    }
+
+    [Test]
     public void StructuralAndEscapedCommaParityIsPreserved()
     {
         var structural = Ktav.InsertValue("a: {x: 1,}\n", "a.y", S("two"), Pure);

@@ -12,7 +12,7 @@ spec.loader.exec_module(helper)
 PROJECT = '''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>net8.0;netstandard2.0</TargetFrameworks>
-    <Version>0.8.1</Version>
+    <Version>0.9.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="\\" />
@@ -51,7 +51,7 @@ class NugetSourceOverlayTest(unittest.TestCase):
 
     def test_project_version_change_rejected(self):
         with self.assertRaisesRegex(ValueError, 'frameworks or version'):
-            helper.patch(PROJECT.replace(b'<Version>0.8.1</Version>', b'<Version>0.8.2</Version>'))
+            helper.patch(PROJECT.replace(b'<Version>0.9.0</Version>', b'<Version>0.8.2</Version>'))
 
     def test_unreviewed_platform_version_rejected(self):
         source = helper.patch(PROJECT).replace(b'Include="Microsoft.NETCore.Platforms" Version="3.1.0"', b'Include="Microsoft.NETCore.Platforms" Version="6.0.0"')

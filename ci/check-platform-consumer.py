@@ -27,7 +27,7 @@ if len(archives) != 1:
 source = ET.parse('src/Ktav/Ktav.csproj').getroot()
 if [node.text for node in source.iter() if local(node.tag) == 'TargetFrameworks'] != ['net8.0;netstandard2.0']:
     raise SystemExit('public target frameworks changed')
-if [node.text for node in source.iter() if local(node.tag) == 'Version'] != ['0.8.1']:
+if [node.text for node in source.iter() if local(node.tag) == 'Version'] != ['0.9.0']:
     raise SystemExit('project version changed')
 with zipfile.ZipFile(archives[0]) as archive:
     nuspecs = [name for name in archive.namelist() if name.endswith('.nuspec')]
@@ -54,7 +54,7 @@ properties = ET.SubElement(project, 'PropertyGroup')
 ET.SubElement(properties, 'TargetFramework').text = 'netstandard2.0'
 ET.SubElement(properties, 'RuntimeIdentifiers').text = ';'.join(RIDS)
 references = ET.SubElement(project, 'ItemGroup')
-ET.SubElement(references, 'PackageReference', {'Include': 'Ktav', 'Version': '0.8.1'})
+ET.SubElement(references, 'PackageReference', {'Include': 'Ktav', 'Version': '0.9.0'})
 ET.ElementTree(project).write(consumer / 'Consumer.csproj', encoding='utf-8', xml_declaration=True)
 configuration = ET.Element('configuration')
 sources = ET.SubElement(configuration, 'packageSources')
@@ -74,7 +74,7 @@ if len(platforms) != 1 or platforms[0].lower() != 'microsoft.netcore.platforms/3
     raise SystemExit(f'consumer resolved non-MIT platform metadata: {platforms}')
 if any(not any(name.endswith('/' + rid) for name in assets['targets']) for rid in RIDS):
     raise SystemExit('consumer did not restore all six supported RIDs')
-ktav = [name for name in assets['libraries'] if name.lower() == 'ktav/0.8.1']
+ktav = [name for name in assets['libraries'] if name.lower() == 'ktav/0.9.0']
 if len(ktav) != 1:
     raise SystemExit('consumer did not restore exactly one Ktav package')
 package = assets['libraries'][ktav[0]]
