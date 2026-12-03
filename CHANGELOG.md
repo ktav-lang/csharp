@@ -11,15 +11,15 @@ This changelog tracks **binding releases**, not changes to the Ktav
 format itself — see
 [`ktav-lang/spec`](https://github.com/ktav-lang/spec/blob/main/CHANGELOG.md).
 
-## Unreleased — 0.9 preparation
+## 0.9.0 — release candidate (unpublished)
 
 - Add insertion of final object keys, value removal, and object-key renaming to the native and standalone pure source-edit APIs, alongside value replacement; operations fail closed when no safe lossless splice is available.
 - Apply 0.9 source diagnostics and the pinned 412-case conformance corpus, including 72 diagnostic fixtures with raw UTF-8 byte locations and EOF opener spans.
-- Native uses the immutable preparing-0.9 core and C ABI 2; pure remains independent of native binaries. Package versions are unchanged; this functionality is not published in 0.8.1.
+- Native uses the immutable 0.9 core pinned to the exact git revision c1d569f60b7f64fe94b5f022082a52c0bcac194e (C ABI 2); pure remains independent of native binaries. The package version is bumped to 0.9.0 for this release candidate; nothing is published yet.
 
 ### Documentation
 
-- Expand README examples for dotted and literal-key paths, mixed arrays, String/Integer identity, multiline unfolding, byte-identical no-op and BOM/CRLF/EOF preservation. Clarify 0.9 byte diagnostics, safe refusal, ABI 2 and standalone pure usage; these additions are not part of published 0.8.1.
+- Expand README examples for dotted and literal-key paths, mixed arrays, String/Integer identity, multiline unfolding, byte-identical no-op and BOM/CRLF/EOF preservation. Clarify 0.9 byte diagnostics, safe refusal, ABI 2 and standalone pure usage; these additions are part of the 0.9.0 release candidate.
 
 ## 0.8.1 — 2026-10-22
 

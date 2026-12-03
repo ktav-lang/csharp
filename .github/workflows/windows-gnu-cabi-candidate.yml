@@ -86,14 +86,13 @@ jobs:
                       raise SystemExit('existing C# build hook requires review')
                   shutil.copyfile(path, destination)
           hook = b'include!(concat!(env!("OUT_DIR"), "/native_notices.rs"));'
-          if hook in original:
-              raise SystemExit('unexpected original notice overlay')
-          source.write_bytes(original + bytes([10, 10]) + hook + bytes([10]))
+          if original.count(hook) != 1:
+              raise SystemExit('candidate must contain exactly one committed notice hook')
           protected = ['Cargo.toml', 'crates', 'src', 'tests', 'examples', '*.props', '*.targets', '*.sln', 'global.json', 'root-docs']
           changed = set(subprocess.check_output(['git', 'diff', '--name-only', '--', *protected], text=True).splitlines())
           changed.update(subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '--', *protected], text=True).splitlines())
-          if changed != set(overlay):
-              raise SystemExit('C# candidate changed protected source beyond notice metadata')
+          if changed:
+              raise SystemExit('unexpected changes to protected candidate source: ' + repr(sorted(changed)))
           import tomllib
           core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
           rev = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
