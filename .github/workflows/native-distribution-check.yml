@@ -99,7 +99,7 @@ jobs:
           <configuration>
             <packageSources>
               <clear />
-              <add key="local-pack" value="$PWD/pkgsrc" />
+              <add key="local-pack" value="./pkgsrc" />
             </packageSources>
           </configuration>
           EOF
