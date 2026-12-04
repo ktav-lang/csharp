@@ -95,20 +95,20 @@ class NativeDistributionContractTests(unittest.TestCase):
 
     def reject_source_ref(self, job, replacement, reason):
         text = (ROOT / CONSUMER).read_text(encoding='utf-8')
-        header = f'  {job}:
-'
-        self.assertEqual(text.count(header), 1)
-        body = []
-        for line in text.split(header, 1)[1].splitlines(keepends=True):
+        lines = text.splitlines(keepends=True)
+        header = f'  {job}:'
+        starts = [i for i, line in enumerate(lines) if line.rstrip() == header]
+        self.assertEqual(len(starts), 1)
+        start = starts[0]
+        body = [lines[start]]
+        for line in lines[start + 1:]:
             if line.strip() and not line.startswith('    '):
                 break
             body.append(line)
-        before = header + ''.join(body)
-        source = '      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-'
-        self.assertEqual(before.count(source), 1)
-        self.reject(CONSUMER, before, before.replace(source, f'      source-ref: {replacement}
-'), reason)
+        before = ''.join(body)
+        source = '      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}'
+        self.assertEqual([line.rstrip() for line in body].count(source), 1)
+        self.reject(CONSUMER, before, before.replace(source, f'      source-ref: {replacement}'), reason)
 
     def test_delegated_source_ref_is_checked_for_each_job(self):
         for job, role in [('build-native', 'native'), ('pack', 'pack')]:
