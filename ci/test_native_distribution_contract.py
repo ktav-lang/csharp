@@ -93,32 +93,30 @@ class NativeDistributionContractTests(unittest.TestCase):
     def test_delegated_workflow_dropping_pack_is_rejected(self):
         self.reject(CONSUMER, '  pack:\n', '  packing:\n', 'delegated consumer workflow must contain exactly build-native, pack and the consumer job (no redundant distributions)')
 
-    def test_delegated_build_source_changed_is_rejected(self):
-        # `with` cannot reference env, so the PR-head expression is
-        # inlined directly in the delegated calls; any other value (a
-        # fixed pin or a bare github.sha) must be rejected.
-        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n\n  pack:\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: fixed-unreviewed-source\n', 'consumer native workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)')
+    def reject_source_ref(self, job, replacement, reason):
+        text = (ROOT / CONSUMER).read_text(encoding='utf-8')
+        header = f'  {job}:
+'
+        self.assertEqual(text.count(header), 1)
+        body = []
+        for line in text.split(header, 1)[1].splitlines(keepends=True):
+            if line.strip() and not line.startswith('    '):
+                break
+            body.append(line)
+        before = header + ''.join(body)
+        source = '      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+'
+        self.assertEqual(before.count(source), 1)
+        self.reject(CONSUMER, before, before.replace(source, f'      source-ref: {replacement}
+'), reason)
 
-    def test_delegated_build_source_env_reference_is_rejected(self):
-        # No workflow-level SOURCE_REF env entry exists and reusable-
-        # workflow `with` cannot use the env context anyway: each
-        # delegated call must keep the inlined PR-head expression, and
-        # an env.SOURCE_REF reference (which would silently evaluate
-        # to empty) must be rejected.
-        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n\n  pack:\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ env.SOURCE_REF }}\n', 'consumer source-ref expressions must be inlined (env.SOURCE_REF does not exist and is unusable in with/env contexts)')
-
-    def test_delegated_pack_source_env_reference_is_rejected(self):
-        self.reject(CONSUMER, '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n\n  consumer-default-api:\n', '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ env.SOURCE_REF }}\n', 'consumer source-ref expressions must be inlined (env.SOURCE_REF does not exist and is unusable in with/env contexts)')
-
-    def test_delegated_build_source_merge_commit_is_rejected(self):
-        # The old contract bug: the delegated native build pinned
-        # github.sha, which inside a pull_request-triggered wrapper is
-        # the MERGE commit, not the reviewed PR head. The checker must
-        # reject exactly that regression with a controlled reason.
-        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n\n  pack:\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.sha }}\n', 'consumer native workflow source SHA must be pull_request.head.sha')
-
-    def test_delegated_pack_source_merge_commit_is_rejected(self):
-        self.reject(CONSUMER, '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n\n  consumer-default-api:\n', '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.sha }}\n', 'consumer pack workflow source SHA must be pull_request.head.sha')
+    def test_delegated_source_ref_is_checked_for_each_job(self):
+        for job, role in [('build-native', 'native'), ('pack', 'pack')]:
+            for replacement in ['fixed-unreviewed-source', '${{ github.sha }}', '${{ env.SOURCE_REF }}']:
+                with self.subTest(job=job, replacement=replacement):
+                    reason = ('consumer source-ref expressions must be inlined' if 'env.' in replacement
+                              else f'consumer {role} workflow source SHA must be pull_request.head.sha')
+                    self.reject_source_ref(job, replacement, reason)
 
     def test_oidc_login_without_preflight_gate_is_rejected(self):
         # An already-identical replay (preflight verdict `identical`)
