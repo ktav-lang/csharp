@@ -1,0 +1,705 @@
+name: NuGet consumer default API check
+
+# Review-proof consumer check for the packed native-bearing NuGet.
+# THREE run modes, all on genuine host hardware for EVERY RID (host OS +
+# CPU architecture gated against the matrix BEFORE anything runs, plus a
+# .NET ProcessArchitecture gate inside the consumer program):
+#
+#   1. default-native: the EXACT file extracted from the just-downloaded
+#      `nupkg` artifact — its SHA-256 verified against the corresponding
+#      native member INSIDE that same nupkg before anything runs — is
+#      handed to NativeLoader through $KTAV_LIB_PATH. This proves the
+#      package's candidate bytes are executable, but by itself it does
+#      NOT prove the standard NuGet RID selection path; mode 3 exists
+#      for exactly that.
+#   2. default-pure: KTAV_BACKEND=pure, KTAV_LIB_PATH unset;
+#      DefaultBackend == Pure; the same DEFAULT public overloads.
+#   3. rid-native: NO environment overrides at all, and NO direct
+#      NativeLibrary.TryLoad anywhere. The PUBLIC API is invoked FIRST
+#      (DefaultBackend gate + NativeVersion() ABI gate), so the module
+#      is loaded exactly once by the PRODUCTION NativeLoader resolver
+#      registered in the Ktav assembly's static initialization
+#      (standard .NET/NuGet probing when $KTAV_LIB_PATH is unset, i.e.
+#      no Release-download fallback path is involved). Only AFTER that
+#      API call, the process-wide OS loaded-module tables are ENUMERATED
+#      through documented APIs (Windows process module list;
+#      /proc/self/maps on glibc Linux; _dyld_image_count/
+#      _dyld_get_image_name on macOS) and EXACTLY ONE ktav_cabi module
+#      may exist: its absolute path must be the single NuGet-laid
+#      app-output copy of the library (discovered fail-closed, see the
+#      discovery step), SHA-256-equal to the nupkg member, with NO
+#      other ktav_cabi module loaded anywhere. This proves the public
+#      API actually bound to the exact packaged bytes via normal NuGet
+#      RID selection, with no KTAV_LIB_PATH, no alternate search path,
+#      and no separate preloaded probe handle (a direct TryLoad before
+#      the API call would preload the module and prove nothing about
+#      which module the API's own P/Invoke used); the KTAV_LIB_PATH
+#      run (mode 1) remains a separate, non-standard-resolution proof.
+#
+# Both native modes also exercise the default public API (overloads
+# WITHOUT an explicit KtavBackend argument; KTAV_BACKEND cleared for the
+# native runs; DefaultBackend == Native) with the NativeVersion() ABI
+# gate; the pure run proves the packaged KTAV_BACKEND=pure routing.
+# Every marker is grep-required; a missing or failed run FAILS the job
+# (never skips). Compile/runtime of the repo sources and the full test
+# suite are NOT part of this workflow; the native payload never touches
+# the repository tree (extraction and caches live under $RUNNER_TEMP).
+#
+# Triggered on workflow_call — this is the single PR-time native
+# consumer check: the legacy native-distribution-check.yml delegates
+# here instead of duplicating its own matrix (no recursion: this
+# workflow calls no other workflow) — and on workflow_dispatch. No
+# pull_request trigger of its own: that would run the full six-RID
+# matrix twice per pull request.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: 'true'
+
+jobs:
+  build-native:
+    uses: ./.github/workflows/native-distribution.yml
+    with:
+      source-ref: ${{ github.event.pull_request.head.sha }}
+
+  pack:
+    needs: build-native
+    uses: ./.github/workflows/nuget-distribution.yml
+    with:
+      source-ref: ${{ github.event.pull_request.head.sha }}
+
+  consumer-default-api:
+    name: NuGet consumer default API / ${{ matrix.rid }}
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+            expected-os: Linux
+            expected-host-arch: X64
+            expected-arch: X64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            expected-os: Linux
+            expected-host-arch: ARM64
+            expected-arch: Arm64
+          - os: macos-15-intel
+            rid: osx-x64
+            expected-os: macOS
+            expected-host-arch: X64
+            expected-arch: X64
+          - os: macos-latest
+            rid: osx-arm64
+            expected-os: macOS
+            expected-host-arch: ARM64
+            expected-arch: Arm64
+          - os: windows-latest
+            rid: win-x64
+            expected-os: Windows
+            expected-host-arch: X64
+            expected-arch: X64
+          - os: windows-11-arm
+            rid: win-arm64
+            expected-os: Windows
+            expected-host-arch: ARM64
+            expected-arch: Arm64
+    env:
+      EXPECTED_RID: ${{ matrix.rid }}
+      EXPECTED_OS: ${{ matrix.expected-os }}
+      EXPECTED_HOST_ARCH: ${{ matrix.expected-host-arch }}
+      EXPECTED_DOTNET_ARCH: ${{ matrix.expected-arch }}
+      # Exact source commit expected inside the packer's identity
+      # evidence. In a PR-triggered wrapper this is the reviewed PR
+      # head; a direct manual dispatch falls back to github.sha.
+      EXPECTED_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      # FIRST gate, before any runtime action: the HOST must be genuine
+      # hardware for the expected RID. RUNNER_OS/RUNNER_ARCH (runner
+      # labels) AND platform.system()/platform.machine() (the actual
+      # host Python view) are both checked against the matrix, so a
+      # cross-architecture/emulated execution cannot pass here. This
+      # complements (does not replace) the .NET ProcessArchitecture
+      # check inside the consumer program below.
+      - name: Verify genuine host hardware for the RID
+        shell: python
+        run: |
+          import os
+          import platform
+          rid = os.environ['EXPECTED_RID']
+          expected_os = os.environ['EXPECTED_OS']
+          expected_arch = os.environ['EXPECTED_HOST_ARCH'].upper()
+          runner_os = os.environ.get('RUNNER_OS', '')
+          runner_arch = os.environ.get('RUNNER_ARCH', '').upper()
+          if runner_os != expected_os or runner_arch != expected_arch:
+              raise SystemExit(
+                  'runner label mismatch for %s: RUNNER_OS=%r RUNNER_ARCH=%r, expected %s/%s'
+                  % (rid, runner_os, runner_arch, expected_os, expected_arch))
+          system_map = {'Linux': 'Linux', 'Darwin': 'macOS', 'Windows': 'Windows'}
+          system = system_map.get(platform.system())
+          if system != expected_os:
+              raise SystemExit(
+                  'host OS mismatch for %s: platform.system()=%r, expected %s'
+                  % (rid, platform.system(), expected_os))
+          machine_map = {'x86_64': 'X64', 'amd64': 'X64', 'x64': 'X64',
+                         'arm64': 'ARM64', 'aarch64': 'ARM64'}
+          machine = machine_map.get(platform.machine().lower())
+          if machine != expected_arch:
+              raise SystemExit(
+                  'host CPU mismatch for %s: platform.machine()=%r, expected %s'
+                  % (rid, platform.machine(), expected_arch))
+          print('genuine host confirmed for %s (%s/%s, runner %s/%s)'
+                % (rid, system, machine, runner_os, runner_arch))
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: pkg
+
+      # The packer's own verification JSON (package_sha256, package
+      # name, schema_version, source_ref) — the identity gate below
+      # compares the downloaded archive against THIS packer-computed
+      # evidence, never against a hash computed only inside the
+      # consumer.
+      - uses: actions/download-artifact@v4
+        with:
+          name: nuget-package-identity
+          path: identity
+
+      # Deliberately NO actions/checkout here: the consumer is generated
+      # from scratch and the downloaded artifact must stay untouched.
+
+      # Extract the RID's native library from the exact downloaded
+      # nupkg into $RUNNER_TEMP, then hash-verify the extracted file
+      # against the same member inside that nupkg BEFORE any run. The
+      # verified path and hash are exported for the consumer program.
+      - name: Extract and hash-verify the RID native library from the nupkg
+        id: native
+        shell: python
+        run: |
+          import glob
+          import hashlib
+          import json
+          import os
+          import zipfile
+          rid = os.environ['EXPECTED_RID']
+          library = {'Linux': 'libktav_cabi.so',
+                     'macOS': 'libktav_cabi.dylib',
+                     'Windows': 'ktav_cabi.dll'}[os.environ.get('RUNNER_OS', '')]
+          packages = glob.glob('pkg/*.nupkg')
+          if len(packages) != 1:
+              raise SystemExit('expected exactly one packed NuGet artifact')
+          package = packages[0]
+          if os.path.basename(package) != 'Ktav.0.9.0.nupkg':
+              raise SystemExit('unexpected package name: %s' % package)
+          member = 'runtimes/%s/native/%s' % (rid, library)
+          out_dir = os.path.join(os.environ['RUNNER_TEMP'], 'ktav-native-%s' % rid)
+          os.makedirs(out_dir, exist_ok=True)
+          with zipfile.ZipFile(package) as archive:
+              names = archive.namelist()
+              if names.count(member) != 1:
+                  raise SystemExit('expected exactly one %s member in %s' % (member, package))
+              payload = archive.read(member)
+          extracted = os.path.join(out_dir, library)
+          with open(extracted, 'wb') as handle:
+              handle.write(payload)
+          member_hash = hashlib.sha256(payload).hexdigest()
+          with open(extracted, 'rb') as handle:
+              file_hash = hashlib.sha256(handle.read()).hexdigest()
+          if file_hash != member_hash:
+              raise SystemExit('extracted %s does not match the nupkg member: %s != %s'
+                               % (extracted, file_hash, member_hash))
+          # Public archive hash of the exact package, for the record.
+          with open(package, 'rb') as handle:
+              package_hash = hashlib.sha256(handle.read()).hexdigest()
+          # Package identity gate: the downloaded archive must be the
+          # EXACT nupkg whose digest, name, schema and source commit the
+          # PACKER verified (scripts/check_native_nupkg.py evidence,
+          # uploaded as nuget-package-identity). The comparison is
+          # against the packer's JSON — never against a hash computed
+          # only inside this consumer.
+          with open(os.path.join('identity', 'nuget-notice-verification.json'), encoding='utf-8') as handle:
+              identity = json.load(handle)
+          expected_source = os.environ['EXPECTED_SOURCE_REF']
+          if identity.get('schema_version') != 1:
+              raise SystemExit('packer identity schema_version mismatch: %r'
+                               % identity.get('schema_version'))
+          if identity.get('package') != os.path.basename(package):
+              raise SystemExit('packer identity package mismatch: %r != %r'
+                               % (identity.get('package'), os.path.basename(package)))
+          if identity.get('package_sha256') != package_hash:
+              raise SystemExit('downloaded nupkg SHA-256 differs from the packer identity: %s != %s'
+                               % (package_hash, identity.get('package_sha256')))
+          if identity.get('source_ref') != expected_source:
+              raise SystemExit('packer identity source_ref mismatch: %r != expected %r'
+                               % (identity.get('source_ref'), expected_source))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('`%s`: nupkg `%s` sha256 `%s` equals packer identity package_sha256 (source_ref %s)\n'
+                            % (rid, os.path.basename(package), package_hash, expected_source))
+          print('%s nupkg %s sha256 %s verified against packer identity (source_ref %s)'
+                % (rid, os.path.basename(package), package_hash, expected_source))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write('lib_path=%s\n' % extracted)
+              out.write('lib_sha256=%s\n' % member_hash)
+              out.write('package_path=%s\n' % package)
+              out.write('package_sha256=%s\n' % package_hash)
+          print('verified %s (sha256 %s) against member %s of %s'
+                % (extracted, member_hash, member, package))
+
+      # Fresh isolated consumer project, package cache and source, all
+      # under $RUNNER_TEMP — nothing in the repository tree.
+      - name: Install the exact package into an isolated consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/ktav-default-consumer-${EXPECTED_RID}"
+          rm -rf "$work"
+          mkdir -p "$work/pkgsrc"
+          cp pkg/*.nupkg "$work/pkgsrc/"
+          cd "$work"
+          # Package source mapping: the candidate `Ktav` package can
+          # ONLY be resolved from the pinned local-pack source (exact
+          # match — exact patterns win over `*`), while its PUBLIC
+          # runtime dependencies (e.g. Microsoft.NETCore.Platforms,
+          # injected by scripts/prepare_nuget_source.py for the
+          # netstandard2.0 target) resolve from nuget.org. nuget.org can
+          # never serve a `Ktav` package because no `Ktav` pattern is
+          # mapped to it, so the cache/downloader fallback cannot
+          # substitute a foreign candidate for the local one.
+          cat > nuget.config <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local-pack" value="./pkgsrc" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+            <packageSourceMapping>
+              <packageSource key="local-pack">
+                <package pattern="Ktav" />
+              </packageSource>
+              <packageSource key="nuget.org">
+                <package pattern="*" />
+              </packageSource>
+            </packageSourceMapping>
+          </configuration>
+          EOF
+          # FRESH cache: a warm global cache could mask a broken local
+          # source or a wrong package, so this run is fully isolated.
+          export NUGET_PACKAGES="$RUNNER_TEMP/nuget-packages-${EXPECTED_RID}"
+          rm -rf "$NUGET_PACKAGES"
+          dotnet new console -n KtavDefaultConsumer -o . --force
+          dotnet add package Ktav --version 0.9.0
+          cat > Program.cs <<'EOF'
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          using System.Linq;
+          using System.Runtime.InteropServices;
+          using System.Security.Cryptography;
+
+          using KtavApi = global::Ktav.Ktav;
+          using KtavBackend = global::Ktav.KtavBackend;
+          using KtavObject = global::Ktav.KtavObject;
+          using KtavValue = global::Ktav.KtavValue;
+
+          // args: <default-native|default-pure|rid-native> <path> <sha256>
+          //   default-native: <path> is the KTAV_LIB_PATH override file.
+          //   default-pure:   <path>/<sha> are the verified nupkg values
+          //                   (unused; kept for a uniform call shape).
+          //   rid-native:     <path> is the single NuGet-laid native file
+          //                   discovered in the app build output;
+          //                   <sha256> is the nupkg member hash.
+          if (args.Length != 3
+              || (args[0] != "default-native" && args[0] != "default-pure" && args[0] != "rid-native"))
+          {
+              Console.Error.WriteLine("usage: dotnet run -- default-native|default-pure|rid-native <path> <sha256>");
+              return 1;
+          }
+          bool nativeRun = args[0] != "default-pure";
+          bool ridRun = args[0] == "rid-native";
+          string expectedLibPath = args[1];
+          string expectedLibSha256 = args[2].ToLowerInvariant();
+          try
+          {
+              // ADDITIONAL check (the host itself was already gated
+              // by the first workflow step): the .NET process
+              // architecture must also be the genuine target RID arch,
+              // not an emulated or cross-target process.
+              string arch = RuntimeInformation.ProcessArchitecture.ToString();
+              string expectedArch = Environment.GetEnvironmentVariable("EXPECTED_DOTNET_ARCH")
+                  ?? throw new InvalidOperationException("EXPECTED_DOTNET_ARCH not set");
+              if (!string.Equals(arch, expectedArch, StringComparison.OrdinalIgnoreCase))
+              {
+                  Console.Error.WriteLine("process architecture mismatch: " + arch
+                      + ", expected " + expectedArch);
+                  return 2;
+              }
+
+              // Exact KTAV_LIB_PATH isolation: the native process must
+              // point at the hash-verified nupkg-extracted file; the
+              // pure process must have it unset entirely; the rid-native
+              // process must have BOTH overrides unset entirely so the
+              // standard .NET/NuGet probing is the ONLY resolution path.
+              string? libPath = Environment.GetEnvironmentVariable("KTAV_LIB_PATH");
+              string? backendEnv = Environment.GetEnvironmentVariable("KTAV_BACKEND");
+              if (nativeRun && !ridRun)
+              {
+                  if (backendEnv is not null)
+                  {
+                      Console.Error.WriteLine("KTAV_BACKEND must be unset for the native run, got: " + backendEnv);
+                      return 3;
+                  }
+                  if (libPath != expectedLibPath)
+                  {
+                      Console.Error.WriteLine("KTAV_LIB_PATH mismatch: " + libPath + " != " + expectedLibPath);
+                      return 3;
+                  }
+              }
+              else if (ridRun)
+              {
+                  if (backendEnv is not null)
+                  {
+                      Console.Error.WriteLine("KTAV_BACKEND must be unset for the rid-native run, got: " + backendEnv);
+                      return 3;
+                  }
+                  if (libPath is not null)
+                  {
+                      Console.Error.WriteLine("KTAV_LIB_PATH must be unset for the rid-native run, got: " + libPath);
+                      return 3;
+                  }
+              }
+              else
+              {
+                  if (backendEnv != "pure")
+                  {
+                      Console.Error.WriteLine("KTAV_BACKEND must be 'pure' for the pure run, got: " + backendEnv);
+                      return 3;
+                  }
+                  if (libPath is not null)
+                  {
+                      Console.Error.WriteLine("KTAV_LIB_PATH must be unset for the pure run, got: " + libPath);
+                      return 3;
+                  }
+              }
+
+              // Default backend routing (no explicit backend arguments
+              // anywhere below — the process default is the contract).
+              KtavBackend expectedBackend = nativeRun ? KtavBackend.Native : KtavBackend.Pure;
+              if (KtavApi.DefaultBackend != expectedBackend)
+              {
+                  Console.Error.WriteLine("DefaultBackend is " + KtavApi.DefaultBackend
+                      + ", expected " + expectedBackend);
+                  return 4;
+              }
+
+              if (nativeRun && !ridRun)
+              {
+                  // The file handed to NativeLoader via KTAV_LIB_PATH
+                  // must still hash-match the nupkg member verified on
+                  // the runner.
+                  using (FileStream stream = File.OpenRead(libPath!))
+                  using (var sha = SHA256.Create())
+                  {
+                      string actual = Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
+                      if (actual != expectedLibSha256)
+                      {
+                          Console.Error.WriteLine("KTAV_LIB_PATH file hash mismatch: " + actual
+                              + " != " + expectedLibSha256);
+                          return 5;
+                      }
+                  }
+                  if (KtavApi.NativeVersion() != KtavApi.ExpectedNativeVersion)
+                  {
+                      Console.Error.WriteLine("native version mismatch: " + KtavApi.NativeVersion());
+                      return 6;
+                  }
+              }
+
+              if (ridRun)
+              {
+                  // Standard NuGet RID selection proof, observed on the
+                  // PUBLIC API's own load. There is deliberately NO
+                  // NativeLibrary.TryLoad anywhere in this mode: the
+                  // FIRST native touch of the process is the
+                  // NativeVersion() P/Invoke below, resolved by the
+                  // production NativeLoader resolver registered in the
+                  // Ktav assembly's static initialization (standard
+                  // probing, KTAV_LIB_PATH unset). Only AFTER that API
+                  // call, the process-wide OS loaded-module tables are
+                  // enumerated: there must be EXACTLY ONE loaded
+                  // ktav_cabi module, its absolute path must equal the
+                  // discovered NuGet-laid app-output native file, and
+                  // its bytes must hash-match the nupkg member. A
+                  // second ktav_cabi module (a preloaded probe, a
+                  // download fallback, a cache substitution) fails the
+                  // run — a fallback path could never equal the app's
+                  // runtimes/<rid>/native file.
+                  string rid = Environment.GetEnvironmentVariable("EXPECTED_RID")
+                      ?? throw new InvalidOperationException("EXPECTED_RID not set");
+                  // FIRST native touch: through the production resolver
+                  // only.
+                  if (KtavApi.DefaultBackend != KtavBackend.Native)
+                  {
+                      Console.Error.WriteLine("rid-native DefaultBackend is " + KtavApi.DefaultBackend + ", expected Native");
+                      return 13;
+                  }
+                  if (KtavApi.NativeVersion() != KtavApi.ExpectedNativeVersion)
+                  {
+                      Console.Error.WriteLine("rid-native version mismatch: " + KtavApi.NativeVersion());
+                      return 14;
+                  }
+                  // AFTER the API call: enumerate and demand exactly
+                  // one ktav_cabi module at the expected path.
+                  string libraryName = OperatingSystem.IsWindows() ? "ktav_cabi.dll"
+                      : OperatingSystem.IsMacOS() ? "libktav_cabi.dylib" : "libktav_cabi.so";
+                  string[] loaded = LoadedModule.EnumeratePaths(libraryName);
+                  if (loaded.Length != 1)
+                  {
+                      Console.Error.WriteLine("expected exactly one loaded " + libraryName
+                          + " module after the API call for " + rid + ", found " + loaded.Length
+                          + ": [" + string.Join(", ", loaded) + "]");
+                      return 10;
+                  }
+                  string normalizedLoaded = Path.GetFullPath(loaded[0]);
+                  string normalizedExpected = Path.GetFullPath(expectedLibPath);
+                  if (!string.Equals(normalizedLoaded, normalizedExpected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                  {
+                      Console.Error.WriteLine("loaded module path is not the NuGet-laid app-output native file for " + rid + ": "
+                          + normalizedLoaded + " != " + normalizedExpected);
+                      return 11;
+                  }
+                  using (FileStream ridStream = File.OpenRead(normalizedLoaded))
+                  using (var ridSha = SHA256.Create())
+                  {
+                      string actualRid = Convert.ToHexString(ridSha.ComputeHash(ridStream)).ToLowerInvariant();
+                      if (actualRid != expectedLibSha256)
+                      {
+                          Console.Error.WriteLine("app-output native file hash mismatch: " + actualRid
+                              + " != " + expectedLibSha256);
+                          return 12;
+                      }
+                  }
+                  Console.WriteLine("KTAV_NUGET_RID_NATIVE_LOADED=" + normalizedLoaded);
+              }
+
+              // Default-API calls: parse, edit, dump round trip.
+              KtavValue parsed = KtavApi.Loads("x: 1\n");
+              string inserted = KtavApi.InsertValue("a: {b: 1}\n", "a.c", parsed);
+              var root = (KtavObject)KtavApi.Loads(inserted);
+              if (((KtavObject)root.TryGet("a")!).TryGet("b") is null) return 7;
+              if (((KtavObject)root.TryGet("a")!).TryGet("c") is null) return 7;
+              string dumped = KtavApi.Dumps(root);
+              if (KtavApi.Dumps(KtavApi.Loads(dumped)) != dumped) return 8;
+
+              Console.WriteLine(nativeRun
+                  ? (ridRun ? "KTAV_NUGET_RID_NATIVE_OK" : "KTAV_NUGET_DEFAULT_NATIVE_OK")
+                  : "KTAV_NUGET_DEFAULT_PURE_OK");
+              return 0;
+          }
+          catch (Exception e)
+          {
+              Console.Error.WriteLine(e);
+              return 9;
+          }
+
+          // Process-wide loaded-module ENUMERATION, via documented OS
+          // APIs only (test-only observation code; no production
+          // NativeLoader change, no alternate search path, no probe
+          // load):
+          //   Windows: the process module list (Process.Modules, i.e.
+          //     the kernel32 module snapshot) — absolute path of every
+          //     loaded module.
+          //   Linux (glibc): /proc/self/maps — the file pathname of
+          //     every mapped file segment.
+          //   macOS: _dyld_image_count + _dyld_get_image_name — the
+          //     path of every image the dynamic loader has mapped.
+          // Only entries whose file NAME equals the library are
+          // returned; any API failure throws (fails closed).
+          static class LoadedModule
+          {
+              [DllImport("libSystem.dylib", EntryPoint = "_dyld_image_count")]
+              private static extern int DyldImageCount();
+
+              [DllImport("libSystem.dylib", EntryPoint = "_dyld_get_image_name")]
+              private static extern IntPtr DyldGetImageName(int image_index);
+
+              public static string[] EnumeratePaths(string libraryName)
+              {
+                  if (OperatingSystem.IsWindows())
+                  {
+                      using Process process = Process.GetCurrentProcess();
+                      return process.Modules.Cast<ProcessModule>()
+                          .Select(module => module.FileName)
+                          .Where(path => string.Equals(Path.GetFileName(path), libraryName, StringComparison.OrdinalIgnoreCase))
+                          .ToArray();
+                  }
+                  if (OperatingSystem.IsLinux())
+                  {
+                      return File.ReadAllLines("/proc/self/maps")
+                          .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 5 } fields ? fields[^1] : null)
+                          .Where(path => path is not null && path.StartsWith("/", StringComparison.Ordinal)
+                              && Path.GetFileName(path) == libraryName)
+                          .Distinct(StringComparer.Ordinal)
+                          .ToArray();
+                  }
+                  if (OperatingSystem.IsMacOS())
+                  {
+                      int count = DyldImageCount();
+                      if (count < 0)
+                          throw new InvalidOperationException("_dyld_image_count failed");
+                      var paths = new List<string>();
+                      for (int index = 0; index < count; index++)
+                      {
+                          IntPtr pointer = DyldGetImageName(index);
+                          if (pointer == IntPtr.Zero)
+                              throw new InvalidOperationException("_dyld_get_image_name returned null for image " + index);
+                          string path = Marshal.PtrToStringUTF8(pointer)
+                              ?? throw new InvalidOperationException("_dyld_get_image_name returned an unreadable path for image " + index);
+                          if (Path.GetFileName(path) == libraryName)
+                              paths.Add(path);
+                      }
+                      return paths.Distinct(StringComparer.Ordinal).ToArray();
+                  }
+                  throw new PlatformNotSupportedException("no documented loaded-module enumeration for this OS");
+              }
+          }
+          EOF
+          dotnet build -c Release --runtime "$EXPECTED_RID" --nologo
+          echo 'isolated consumer project built'
+
+      # Prove the NuGet installation laid the RID native member out in
+      # the consumer app's build output and that its bytes are
+      # byte-identical to the nupkg member (SHA-256; only a
+      # proof-of-layout hash, never a payload-identity shortcut).
+      #
+      # The exact final location of a package-native asset in a plain
+      # .NET SDK console consumer is NOT statically fixed here in a way
+      # this check may assume blindly: with a resolved RID the SDK
+      # copies the resolved `runtimes/<rid>/native/<lib>` asset to the
+      # app output root (`bin/Release/<tfm>/<lib>`), while other
+      # configurations may keep the `runtimes/<rid>/native/` subtree
+      # under the output. So discovery is FAIL-CLOSED: search the whole
+      # `bin` tree for the expected library name, require EXACTLY ONE
+      # copy (zero or several copies is a failed discovery — a stray
+      # duplicate would make the loaded-path identity claim ambiguous),
+      # and require its bytes to hash-match the nupkg member. The
+      # resolved absolute path — whatever documented output location it
+      # turned out to be — is the one authoritative expected path passed
+      # to the consumer, which then proves the public API's own load
+      # bound to THAT file (loaded-module enumeration compare below).
+      - name: Discover and verify the NuGet-laid native file in the app build output
+        id: rid-native
+        shell: python
+        run: |
+          import glob
+          import hashlib
+          import os
+          import zipfile
+          rid = os.environ['EXPECTED_RID']
+          library = {'Linux': 'libktav_cabi.so',
+                     'macOS': 'libktav_cabi.dylib',
+                     'Windows': 'ktav_cabi.dll'}[os.environ.get('RUNNER_OS', '')]
+          packages = glob.glob('pkg/*.nupkg')
+          if len(packages) != 1:
+              raise SystemExit('expected exactly one packed NuGet artifact')
+          package = packages[0]
+          work = os.path.join(os.environ['RUNNER_TEMP'], 'ktav-default-consumer-' + rid)
+          bin_root = os.path.join(work, 'bin')
+          if not os.path.isdir(bin_root):
+              raise SystemExit('consumer app build output %s does not exist' % bin_root)
+          laid = glob.glob(os.path.join(bin_root, '**', library), recursive=True)
+          # Fail-closed discovery: exactly one copy of the native
+          # library anywhere under bin/, wherever NuGet's build integration
+          # actually placed it (output root or runtimes/<rid>/native/).
+          if len(laid) != 1:
+              raise SystemExit('expected exactly one NuGet-laid %s under %s, found %r'
+                               % (library, bin_root, laid))
+          laid_path = laid[0]
+          member = 'runtimes/%s/native/%s' % (rid, library)
+          with zipfile.ZipFile(package) as archive:
+              names = archive.namelist()
+              if names.count(member) != 1:
+                  raise SystemExit('expected exactly one %s member in %s' % (member, package))
+              payload = archive.read(member)
+          with open(laid_path, 'rb') as handle:
+              laid_bytes = handle.read()
+          member_hash = hashlib.sha256(payload).hexdigest()
+          laid_hash = hashlib.sha256(laid_bytes).hexdigest()
+          if laid_hash != member_hash:
+              raise SystemExit('NuGet-laid %s does not match the nupkg member: %s != %s'
+                               % (laid_path, laid_hash, member_hash))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write('rid_lib_path=%s\n' % laid_path)
+              out.write('rid_lib_sha256=%s\n' % member_hash)
+          print('NuGet-laid app-output native file %s verified against %s (sha256 %s)'
+                % (laid_path, member, member_hash))
+
+      # Standard RID-resolution run: NO KTAV_BACKEND, NO KTAV_LIB_PATH,
+      # NO direct TryLoad — the FIRST native touch is the public API
+      # call itself through the production resolver, and the program
+      # then enumerates the OS loaded-module tables and proves the
+      # ACTUAL loaded absolute path equals the hash-verified NuGet-laid
+      # app build output file (exactly one ktav_cabi module in the
+      # process). Any download-fallback, cache substitution or extra
+      # preloaded copy would surface as a path/count/hash mismatch and
+      # fail.
+      - name: Run the standard NuGet RID-resolution native process (no env overrides)
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset KTAV_BACKEND || true
+          unset KTAV_LIB_PATH || true
+          export NUGET_PACKAGES="$RUNNER_TEMP/nuget-packages-${EXPECTED_RID}"
+          dotnet run --project "$RUNNER_TEMP/ktav-default-consumer-${EXPECTED_RID}" \
+            -c Release --runtime "$EXPECTED_RID" --no-build -- \
+            rid-native "${{ steps.rid-native.outputs.rid_lib_path }}" \
+            "${{ steps.rid-native.outputs.rid_lib_sha256 }}" \
+            | tee rid-native-run.log
+          grep -q '^KTAV_NUGET_RID_NATIVE_LOADED=' rid-native-run.log
+          grep -q KTAV_NUGET_RID_NATIVE_OK rid-native-run.log
+
+      # Native run: KTAV_BACKEND cleared (never set), the ONLY native
+      # binary reachable is the hash-verified nupkg-extracted file via
+      # KTAV_LIB_PATH. Pure run: KTAV_BACKEND=pure, KTAV_LIB_PATH unset
+      # — the pure path must never touch native code.
+      - name: Run the default-API native process
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset KTAV_BACKEND
+          export KTAV_LIB_PATH="${{ steps.native.outputs.lib_path }}"
+          export NUGET_PACKAGES="$RUNNER_TEMP/nuget-packages-${EXPECTED_RID}"
+          dotnet run --project "$RUNNER_TEMP/ktav-default-consumer-${EXPECTED_RID}" \
+            -c Release --runtime "$EXPECTED_RID" --no-build -- \
+            default-native "${{ steps.native.outputs.lib_path }}" \
+            "${{ steps.native.outputs.lib_sha256 }}" \
+            | tee native-run.log
+          grep -q KTAV_NUGET_DEFAULT_NATIVE_OK native-run.log
+
+      - name: Run the default-API pure process
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset KTAV_LIB_PATH
+          export KTAV_BACKEND=pure
+          export NUGET_PACKAGES="$RUNNER_TEMP/nuget-packages-${EXPECTED_RID}"
+          dotnet run --project "$RUNNER_TEMP/ktav-default-consumer-${EXPECTED_RID}" \
+            -c Release --runtime "$EXPECTED_RID" --no-build -- \
+            default-pure "${{ steps.native.outputs.lib_path }}" \
+            "${{ steps.native.outputs.lib_sha256 }}" \
+            | tee pure-run.log
+          grep -q KTAV_NUGET_DEFAULT_PURE_OK pure-run.log
+          echo 'default-API NuGet consumer verified: KTAV_LIB_PATH native run, standard NuGet RID-resolution run, pure run'

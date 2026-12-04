@@ -46,24 +46,88 @@ stager = File.read('scripts/stage_csharp_gnu_release.py')
 %w[ktav_cabi-windows-amd64.dll ktav_cabi-windows-arm64.dll .NOTICE.json .NOTICE.manifest.json native/ktav_cabi.dll NOTICE.manifest.json check_embedded_notices.py source_ref target].each do |role|
   abort "missing GNU delivery role #{role}" unless stager.include?(role)
 end
-caller = YAML.load_file('.github/workflows/native-distribution-check.yml').fetch('jobs').fetch('native-distribution')
-abort 'wrong native CI caller' unless caller.fetch('uses') == path
-native_ci_source = caller.fetch('with').fetch('source-ref')
-pinned_expression = '${{ github.event.pull_request.head.sha }}'
-abort 'native CI source must be an exact commit SHA or the checkout expression' unless native_ci_source == pinned_expression || (native_ci_source.is_a?(String) && native_ci_source.match?(/\A[0-9a-f]{40}\z/))
-abort 'native CI source must not replay the historical 0.8.1 evidence pin as new proof' if native_ci_source == '85ae0b1a1fbb67460ac501099ef0739797f786d6'
+caller_path = './.github/workflows/native-distribution-check.yml'
+pack_path = './.github/workflows/nuget-distribution.yml'
+wrapper_doc = YAML.load_file(caller_path)
+wrapper_triggers = wrapper_doc['on'] || wrapper_doc[true]
+wrapper_jobs = wrapper_doc.fetch('jobs')
+abort 'PR wrapper must be triggered by pull_request (the caller supplies github.event.pull_request.head.sha downstream)' unless wrapper_triggers.is_a?(Hash) && wrapper_triggers.key?('pull_request')
+abort 'PR wrapper must contain exactly one delegating consumer job (no duplicated six-RID native build/pack in the PR path)' unless wrapper_jobs.keys == ['consumer-default-api']
+consumer_call = wrapper_jobs.fetch('consumer-default-api')
+consumer_path = './.github/workflows/nuget-consumer-default-api.yml'
+abort 'wrong PR consumer delegation' unless consumer_call.fetch('uses') == consumer_path
+consumer = YAML.load_file(consumer_path)
+consumer_triggers = consumer['on'] || consumer[true]
+abort 'delegated consumer workflow must not run on pull_request (it is the single PR-time check via delegation only, so no doubled matrices)' if consumer_triggers.key?('pull_request')
+abort 'missing consumer workflow_call/dispatch contract' unless consumer_triggers.is_a?(Hash) && consumer_triggers.key?('workflow_call') && consumer_triggers.key?('workflow_dispatch')
+consumer_jobs = consumer.fetch('jobs')
+abort 'delegated consumer workflow must contain exactly build-native, pack and the consumer job (no redundant distributions)' unless consumer_jobs.keys.sort == %w[build-native consumer-default-api pack].sort
+consumer_native = consumer_jobs.fetch('build-native')
+abort 'delegated native build differs from the CI producer' unless consumer_native.fetch('uses') == path
+abort 'consumer native workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)' unless consumer_native.fetch('with').fetch('source-ref') == '${{ github.event.pull_request.head.sha }}'
+consumer_pack = consumer_jobs.fetch('pack')
+abort 'delegated NuGet pack differs from the CI producer' unless consumer_pack.fetch('uses') == pack_path && Array(consumer_pack.fetch('needs')).include?('build-native')
+abort 'consumer pack workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)' unless consumer_pack.fetch('with').fetch('source-ref') == '${{ github.event.pull_request.head.sha }}'
+abort 'delegated consumer must run after the pack' unless Array(consumer_jobs.fetch('consumer-default-api').fetch('needs')).include?('pack')
+consumer_rids = consumer_jobs.fetch('consumer-default-api').fetch('strategy').fetch('matrix').fetch('include').map { |item| item.fetch('rid') }.sort
+abort 'delegated consumer matrix is not the six genuine RIDs' unless consumer_rids == expected.values.map { |pair| pair.first }.sort
+consumer_text = File.read(consumer_path)
+abort 'delegated consumer does not install the exact candidate package version' unless consumer_text.include?('dotnet add package Ktav --version 0.9.0')
+abort 'delegated consumer does not pin the candidate to the local pack source only' unless consumer_text.include?('<package pattern="Ktav" />')
+# Package identity contract: the consumer must download exactly the
+# nupkg AND the packer's nuget-package-identity evidence, pin the
+# expected source commit to the PR head (falling back to github.sha
+# only for a manual dispatch, where no PR event exists), and fail
+# closed unless the downloaded archive's SHA-256, package name,
+# schema_version and source_ref all equal the PACKER-computed identity
+# JSON — never a digest computed only inside the consumer.
+consumer_job = consumer_jobs.fetch('consumer-default-api')
+consumer_downloads = consumer_job.fetch('steps').select { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
+abort 'consumer must download exactly the nupkg and the packer package-identity evidence' unless consumer_downloads.map { |step| step.fetch('with').slice('name', 'path') } == [{ 'name' => 'nupkg', 'path' => 'pkg' }, { 'name' => 'nuget-package-identity', 'path' => 'identity' }]
+abort 'consumer package identity source ref must prefer the PR head over the merge commit (github.sha is the merge SHA on pull_request events)' unless consumer_job.fetch('env').fetch('EXPECTED_SOURCE_REF') == '${{ github.event.pull_request.head.sha || github.sha }}'
+abort 'consumer must verify the downloaded nupkg SHA-256 against the packer identity JSON' unless consumer_text.include?("identity.get('package_sha256') != package_hash") && consumer_text.include?("identity.get('package') != os.path.basename(package)") && consumer_text.include?("identity.get('schema_version') != 1") && consumer_text.include?("identity.get('source_ref') != expected_source") && consumer_text.include?("os.path.join('identity', 'nuget-notice-verification.json')")
+abort 'consumer must report the verified package digest per RID in the step summary' unless consumer_text.include?('GITHUB_STEP_SUMMARY') && consumer_text.include?('packer identity package_sha256')
+# The PR wrapper runs on pull_request, so inside the delegated
+# workflow_call the exact source pin is the caller's
+# '${{ github.event.pull_request.head.sha }}' (the old explicit
+# forward); '${{ github.sha }}' would pin the merge commit instead.
+abort 'native CI source must not replay the historical 0.8.1 evidence pin as new proof' if consumer_native.fetch('with').fetch('source-ref') == '85ae0b1a1fbb67460ac501099ef0739797f786d6'
 release = YAML.load_file('.github/workflows/release.yml').fetch('jobs')
-producer = release.fetch('build-native')
-abort 'production build differs from CI' unless producer.fetch('uses') == path && producer.fetch('with').fetch('source-ref') == '${{ github.sha }}'
+abort 'production build differs from CI' unless release.fetch('build-native').fetch('uses') == path && release.fetch('build-native').fetch('with').fetch('source-ref') == '${{ github.sha }}'
 abort 'NuGet pack lacks native gate' unless Array(release.fetch('pack').fetch('needs')).include?('build-native')
 abort 'publication lacks package gate' unless Array(release.fetch('release').fetch('needs')).include?('pack')
 downloads = release.fetch('release').fetch('steps').select { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
-abort 'unsafe publication artifact selector' unless downloads.map { |step| step.fetch('with').slice('name', 'pattern') } == [{'pattern' => 'release-asset-*'}, {'name' => 'nupkg'}]
-pack_path = './.github/workflows/nuget-distribution.yml'
+# FOUR downloads: current-run (release assets + nupkg) and replay
+# (release assets + nupkg), in that order.
+abort 'unsafe publication artifact selector' unless downloads.map { |step| step.fetch('with').slice('name', 'pattern') } == [{'pattern' => 'release-asset-*'}, {'name' => 'nupkg'}, {'pattern' => 'release-asset-*'}, {'name' => 'nupkg'}]
+abort 'wrong current/replay download split' unless downloads.take(2).all? { |step| step.fetch('if') == "env.IS_REPLAY != 'true'" } && downloads.drop(2).all? { |step| step.fetch('if') == "env.IS_REPLAY == 'true'" }
+abort 'unsafe replay artifact source' unless downloads.drop(2).all? { |step|
+  with = step['with'].is_a?(Hash) ? step['with'] : {}
+  with['run-id'] == '${{ env.SOURCE_RUN_ID }}' && with['github-token'] == '${{ github.token }}' && with['repository'] == '${{ github.repository }}'
+}
+release_steps = release.fetch('release').fetch('steps')
+checkout_index = release_steps.index { |step| step['uses'].to_s.start_with?('actions/checkout@') }
+download_index = release_steps.index { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
+abort 'checkout must precede the artifact downloads (checkout can wipe downloaded artifacts)' unless checkout_index && download_index && checkout_index < download_index
+checkout_step = release_steps[checkout_index]
+abort 'release checkout must not persist credentials' unless checkout_step.fetch('with').fetch('persist-credentials') == false
+abort 'release checkout must be pinned to the workflow revision' unless checkout_step.fetch('with').fetch('ref') == '${{ github.sha }}'
+preflight = release_steps.find { |step| step['id'] == 'nuget-preflight' }
+abort 'missing unconditional fail-closed NuGet publication preflight' unless preflight && !preflight.key?('if') && !preflight['continue-on-error'] && preflight['run'].to_s.include?('ci/check_nuget_published.py')
+verify = release_steps.find { |step| step['id'] == 'verify-target' }
+abort 'missing exact EXISTING tag-ref release-target verification (branch/SHA lookups are forbidden)' unless verify && verify['run'].to_s.include?('git/ref/tags/') && !verify['run'].to_s.include?('commits/$RELEASE_TAG')
+# Check the GUARD STRUCTURE, not just the error string: the case
+# statement must keep an exact allowed `v0.9.0) ;;` branch so the
+# wildcard `*)` arm stays fail-closed for every other tag.
+guard_text = verify && verify['run'].to_s
+abort 'release verifier must fail closed unless the release tag is exactly v0.9.0 (pack check_native_nupkg.py replays the same tag/version identity)' unless guard_text&.include?('release tag must be exactly v0.9.0')
+abort 'release verifier must keep an exact allowed `v0.9.0) ;;` case branch (a wildcard-accepted tag bypasses the exact tag guard)' unless guard_text&.include?('v0.9.0) ;;')
+gh_release = release_steps.find { |step| step['uses'].to_s.start_with?('softprops/action-gh-release@') }
+abort 'GitHub Release write must be gated on dry-run' unless gh_release && gh_release['if'].to_s.include?("inputs.dry-run != 'true'")
+abort 'target_commitish must be the validated tag commit, never github.sha' unless gh_release.fetch('with').fetch('target_commitish') == '${{ steps.verify-target.outputs.tag_commit }}'
+abort 'release job must NOT be skipped by dry-run (validate-only replay path)' if release.fetch('release')['if'].to_s.include?('inputs.dry-run')
 producer = release.fetch('pack')
 abort 'production NuGet pack differs from CI' unless producer.fetch('uses') == pack_path && producer.fetch('with').fetch('source-ref') == '${{ github.sha }}'
-pack_caller = YAML.load_file('.github/workflows/native-distribution-check.yml').fetch('jobs').fetch('pack')
-abort 'PR NuGet source differs from native source' unless pack_caller.fetch('uses') == pack_path && pack_caller.fetch('with').fetch('source-ref') == caller.fetch('with').fetch('source-ref') && Array(pack_caller.fetch('needs')).include?('native-distribution')
 pack_workflow = YAML.load_file(pack_path)
 pack_contract = pack_workflow['on'] || pack_workflow[true]
 abort 'missing NuGet exact-source contract' unless pack_contract.fetch('workflow_call').fetch('inputs').fetch('source-ref').fetch('required')
@@ -76,6 +140,14 @@ abort 'unsafe NuGet native artifact selector' unless pack_downloads.map { |step|
 end
 nupkg = pack_steps.find { |step| step['uses'].to_s.start_with?('actions/upload-artifact@') && step.fetch('with').fetch('name') == 'nupkg' }
 abort 'unsafe NuGet distribution artifact' unless nupkg && nupkg.fetch('with').fetch('path') == 'artifacts/*.nupkg'
+# Packer identity evidence: the check_native_nupkg.py JSON (with the
+# packer-computed package_sha256, package name, schema_version and
+# source_ref) must be uploaded as a distinct fail-closed artifact so
+# every consumer RID can compare its downloaded archive against the
+# PACKER digest, not a locally recomputed one.
+pack_uploads = pack_steps.select { |step| step['uses'].to_s.start_with?('actions/upload-artifact@') }
+identity = pack_uploads.find { |step| step.fetch('with').fetch('name') == 'nuget-package-identity' }
+abort 'missing packer nuget-package-identity evidence upload (consumers could otherwise trust a locally recomputed digest)' unless identity && !identity.key?('if') && !identity['continue-on-error'] && identity.fetch('with').fetch('path') == '${{ runner.temp }}/nuget-notice-verification.json' && identity.fetch('with').fetch('if-no-files-found') == 'error'
 steps = job.fetch('steps')
 ['Prepare locked native notice resource', 'Verify embedded resource and write distribution sidecars', 'Run dotnet tests on matching target architecture', 'Stage exact RID native and notice payloads'].each do |name|
   step = steps.find { |item| item['name'] == name }

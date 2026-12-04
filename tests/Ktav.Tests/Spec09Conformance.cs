@@ -21,6 +21,16 @@ namespace Ktav.Tests;
 /// <item>Every invalid fixture is replayed through BOTH entry points
 /// (string API and the raw-bytes API) and both backends where available,
 /// so raw-byte invalid-UTF-8 coverage reaches every byte boundary.</item>
+/// <item>When a fixture oracle carries <c>expected_location</c>, the
+/// reported line number is a hard coordinate: <c>KtavException.Line</c>
+/// must be an integer exactly equal to <c>expected_location.line</c>.
+/// This check goes through ONE shared helper for every invalid-case
+/// backend and entry point; the helper first validates the
+/// <c>KtavErrorSpan</c> bounds (start, end/minimum_end) and only then
+/// the exact line, so negative regressions prove the helper accepts a
+/// correct span yet still rejects an off-by-one line. When
+/// <c>expected_location</c> is absent, no line oracle is imposed and the
+/// existing <c>AssertInvalidOracle</c> checks still apply.</item>
 /// <item>Valid fixtures are additionally executed through the formatter
 /// with its fixed-point property checked.</item>
 /// </list>
@@ -133,6 +143,7 @@ public class Spec09Conformance
                 Assert.That(error.SpecSection, Is.EqualTo("§6.15"), $"spec section for {ktavPath}");
                 Assert.That(error.Span.HasValue, Is.True, $"UTF-8 error span missing for {ktavPath}");
                 SpecConformance.AssertInvalidOracle(error, expected, ktavPath);
+                AssertLineOracle(error.Line, error.Span, expected, ktavPath);
                 AssertLocation(error, expected, ktavPath, invalidUtf8: true);
             }
             return;
@@ -146,11 +157,13 @@ public class Spec09Conformance
             var err1 = Assert.Throws<KtavException>(() => Ktav.Loads(src, backend),
                 $"expected parse error for {ktavPath} ({backend})")!;
             SpecConformance.AssertInvalidOracle(err1, expected, ktavPath);
+            AssertLineOracle(err1.Line, err1.Span, expected, ktavPath);
             AssertLocation(err1, expected, ktavPath, invalidUtf8: false);
             // …and the byte entry point on the same re-encoded bytes.
             var err2 = Assert.Throws<KtavException>(() => Ktav.LoadsUtf8(Encoding.UTF8.GetBytes(src), backend),
                 $"expected parse error (bytes) for {ktavPath} ({backend})")!;
             SpecConformance.AssertInvalidOracle(err2, expected, ktavPath);
+            AssertLineOracle(err2.Line, err2.Span, expected, ktavPath);
             AssertLocation(err2, expected, ktavPath, invalidUtf8: false);
         }
     }
@@ -171,6 +184,149 @@ public class Spec09Conformance
             TestPaths.CabiBuilt() ? KtavBackend.Native : KtavBackend.Pure);
 
     // ------------------------------------------------------------------
+    // Diagnostics-0.9 line-number contract: KtavException.Line
+    // ------------------------------------------------------------------
+    //
+    // When a fixture oracle carries expected_location, its `line` field is
+    // a hard coordinate: KtavException.Line must be an integer exactly
+    // equal to it. NO message-string, schema-field or display-string
+    // expectations are derived here — only the line coordinate. When
+    // expected_location is absent, this helper imposes nothing and the
+    // existing AssertInvalidOracle checks remain authoritative.
+
+    /// <summary>
+    /// Shared coordinate-oracle check used by EVERY invalid-case backend
+    /// and entry point. Takes the actual line as <c>int?</c> and the
+    /// actual span as <c>KtavErrorSpan?</c> (exactly what
+    /// <c>KtavException</c> exposes) so negative regressions can
+    /// exercise the helper directly without a real exception. When the
+    /// oracle carries <c>expected_location</c>, the helper FIRST
+    /// validates the span bounds (present, nonempty, start ==
+    /// expected_location.start, end == expected_location.end or
+    /// end >= expected_location.minimum_end) and ONLY THEN requires
+    /// <c>actualLine</c> to be present and exactly equal to
+    /// <c>expected_location.line</c>. When <c>expected_location</c> is
+    /// absent, neither a span nor a line oracle is imposed.
+    /// </summary>
+    internal static void AssertLineOracle(int? actualLine, KtavErrorSpan? actualSpan, JsonElement expected, string path)
+    {
+        if (!expected.TryGetProperty("expected_location", out var loc))
+            return; // no coordinate oracle: nothing to enforce here
+        Assert.That(loc.TryGetProperty("start", out var startEl), Is.True,
+            $"expected_location.start missing for {path}");
+        long start = startEl.GetInt64();
+        Assert.That(start, Is.GreaterThanOrEqualTo(0), $"expected_location.start for {path}");
+
+        // Span bounds first: a correct range is a precondition for the
+        // line comparison inside this very same helper.
+        Assert.That(actualSpan.HasValue, Is.True, $"KtavErrorSpan must be present for {path}");
+        var span = actualSpan!.Value;
+        Assert.That(span.Start, Is.EqualTo(start), $"span.start for {path}");
+        Assert.That(span.End, Is.GreaterThan(span.Start), $"span must be nonempty for {path}");
+        bool hasEnd = loc.TryGetProperty("end", out var endEl);
+        bool hasMinimumEnd = loc.TryGetProperty("minimum_end", out var minEndEl);
+        Assert.That(hasEnd ^ hasMinimumEnd, Is.True,
+            $"expected_location must carry exactly one of end/minimum_end for {path}");
+        if (hasEnd)
+            Assert.That(span.End, Is.EqualTo(endEl.GetInt64()), $"span.end for {path}");
+        else
+            Assert.That(span.End, Is.GreaterThanOrEqualTo(minEndEl.GetInt64()),
+                $"span.end must reach minimum_end for {path}");
+
+        // Then the exact line coordinate.
+        Assert.That(loc.TryGetProperty("line", out var lineEl), Is.True,
+            $"expected_location.line missing for {path}");
+        Assert.That(lineEl.ValueKind, Is.EqualTo(JsonValueKind.Number),
+            $"expected_location.line type for {path}");
+        int expectedLine = lineEl.GetInt32();
+        Assert.That(expectedLine, Is.GreaterThanOrEqualTo(1),
+            $"expected_location.line must be 1-based for {path}");
+        Assert.That(actualLine.HasValue, Is.True,
+            $"KtavException.Line must be present for {path}");
+        Assert.That(actualLine!.Value, Is.EqualTo(expectedLine),
+            $"KtavException.Line must exactly equal expected_location.line for {path}");
+    }
+
+    private static void ExpectFailure(Action act, string because)
+    {
+        Assert.That(() => act(), Throws.TypeOf<AssertionException>(), because);
+    }
+
+    private const string LineSevenOracle =
+        "{\"expected_error\":\"UnclosedCompound\",\"expected_location\":{\"line\":7,\"start\":0,\"end\":1}}";
+
+    [Test]
+    public void LineOracleAcceptsExactMatchWithValidSpan()
+    {
+        using var oracleDoc = JsonDocument.Parse(LineSevenOracle);
+        // Valid span (0,1) plus exact line 7: accepted by the helper.
+        Assert.That(
+            () => AssertLineOracle(7, new KtavErrorSpan(0, 1), oracleDoc.RootElement, "synthetic"),
+            Throws.Nothing,
+            "a valid span and an exact line match must be accepted by the shared helper");
+    }
+
+    [Test]
+    public void LineOracleRejectsOffByOneLineDespiteValidSpan()
+    {
+        // Negative regression: the SAME valid KtavErrorSpan(0,1) passes
+        // the span-bounds validation inside the helper, and the line
+        // comparator then rejects actual = expected + 1.
+        using var oracleDoc = JsonDocument.Parse(LineSevenOracle);
+        ExpectFailure(
+            () => AssertLineOracle(8, new KtavErrorSpan(0, 1), oracleDoc.RootElement, "synthetic"),
+            "an off-by-one line (actual = expected + 1) with a correct error span must be rejected");
+    }
+
+    [Test]
+    public void LineOracleRejectsMissingLineWhenOraclePinsOne()
+    {
+        using var oracleDoc = JsonDocument.Parse(LineSevenOracle);
+        ExpectFailure(
+            () => AssertLineOracle(null, new KtavErrorSpan(0, 1), oracleDoc.RootElement, "synthetic"),
+            "a missing KtavException.Line against a pinned expected_location.line must be rejected");
+    }
+
+    [Test]
+    public void LineOracleRejectsMissingOrWrongSpanBeforeLineCheck()
+    {
+        using var oracleDoc = JsonDocument.Parse(LineSevenOracle);
+        ExpectFailure(
+            () => AssertLineOracle(7, null, oracleDoc.RootElement, "synthetic"),
+            "a missing KtavErrorSpan against a pinned expected_location must be rejected");
+        ExpectFailure(
+            () => AssertLineOracle(7, new KtavErrorSpan(5, 9), oracleDoc.RootElement, "synthetic"),
+            "a wrong span start must be rejected before the line comparison");
+    }
+
+    [Test]
+    public void LineOracleRejectsZeroOrNegativeOracleLine()
+    {
+        // Line coordinates are 1-based: an oracle pinning line 0 is
+        // itself invalid and must be rejected.
+        using var zero = JsonDocument.Parse(
+            "{\"expected_error\":\"UnclosedCompound\",\"expected_location\":{\"line\":0,\"start\":0,\"end\":1}}");
+        ExpectFailure(
+            () => AssertLineOracle(0, new KtavErrorSpan(0, 1), zero.RootElement, "synthetic"),
+            "a 0-based oracle line violates the 1-based contract and must be rejected");
+    }
+
+    [Test]
+    public void LineOracleImposesNothingWithoutExpectedLocation()
+    {
+        using var oracleDoc = JsonDocument.Parse(
+            "{\"expected_error\":\"DuplicateKey\"}");
+        Assert.That(
+            () => AssertLineOracle(null, null, oracleDoc.RootElement, "synthetic"),
+            Throws.Nothing,
+            "no coordinate oracle is imposed when expected_location is absent");
+        Assert.That(
+            () => AssertLineOracle(123, new KtavErrorSpan(9, 10), oracleDoc.RootElement, "synthetic"),
+            Throws.Nothing,
+            "no coordinate oracle is imposed when expected_location is absent");
+    }
+
+    // ------------------------------------------------------------------
     // expected_location validation (line/start + exactly one end/minimum_end)
     // ------------------------------------------------------------------
 
@@ -184,32 +340,9 @@ public class Spec09Conformance
         }
         Assert.That(loc.ValueKind, Is.EqualTo(JsonValueKind.Object), $"expected_location type for {path}");
 
-        Assert.That(loc.TryGetProperty("line", out var lineEl), Is.True, $"expected_location.line missing for {path}");
-        Assert.That(lineEl.ValueKind, Is.EqualTo(JsonValueKind.Number), $"expected_location.line type for {path}");
-        int line = lineEl.GetInt32();
-        Assert.That(line, Is.GreaterThanOrEqualTo(1), $"expected_location.line for {path}");
-
-        Assert.That(loc.TryGetProperty("start", out var startEl), Is.True, $"expected_location.start missing for {path}");
-        long start = startEl.GetInt64();
-        Assert.That(start, Is.GreaterThanOrEqualTo(0), $"expected_location.start for {path}");
-
-        bool hasEnd = loc.TryGetProperty("end", out var endEl);
-        bool hasMinimumEnd = loc.TryGetProperty("minimum_end", out var minEndEl);
-        Assert.That(hasEnd ^ hasMinimumEnd, Is.True,
-            $"expected_location must carry exactly one of end/minimum_end for {path}");
-        Assert.That(error.Span.HasValue, Is.True, $"span missing for {path}");
-        var span = error.Span!.Value;
-        Assert.That(span.Start, Is.EqualTo(start), $"span.start for {path}");
-        Assert.That(span.End, Is.GreaterThan(span.Start), $"span must be nonempty for {path}");
-        if (hasEnd)
-        {
-            Assert.That(span.End, Is.EqualTo(endEl.GetInt64()), $"span.end for {path}");
-        }
-        else
-        {
-            Assert.That(span.End, Is.GreaterThanOrEqualTo(minEndEl.GetInt64()),
-                $"span.end must reach minimum_end for {path}");
-        }
+        // Span bounds AND the exact line: the same shared helper used
+        // everywhere (single source of truth for the coordinate oracle).
+        AssertLineOracle(error.Line, error.Span, expected, path);
 
         // Invalid UTF-8 never reports line text (no replacement-char
         // decoding of bytes that are not valid source).

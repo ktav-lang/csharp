@@ -12,6 +12,15 @@ on:
         description: "Release tag to publish when replaying from a branch"
         required: false
         default: ""
+      source-run-id:
+        description: >-
+          Original completed Release workflow run ID whose native + NuGet
+          artifacts MUST be reused when replaying a tag. REQUIRED when
+          `tag` is set (fail-closed otherwise); ignored otherwise. A
+          `failure`/`cancelled` source run is accepted only when it
+          carries the complete exact artifact set.
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -27,9 +36,13 @@ jobs:
   # artifacts:
   #   - a uniquely-named GitHub Release asset (matches NativeLoader.cs)
   #   - the same binary keyed by RID, for the NuGet packing job
+  # A tag REPLAY (workflow_dispatch with `tag` set) must publish the
+  # artifacts from the ORIGINAL successful run, never a rebuild, so the
+  # build chain is skipped in that case (see `release` below).
   # ------------------------------------------------------------------
   build-native:
     uses: ./.github/workflows/native-distribution.yml
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }}
     with:
       source-ref: ${{ github.sha }}
 
@@ -40,18 +53,47 @@ jobs:
   pack:
     needs: [build-native]
     uses: ./.github/workflows/nuget-distribution.yml
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }}
     with:
       source-ref: ${{ github.sha }}
 
   # ------------------------------------------------------------------
   # Attach the six native binaries + the NuGet to the GitHub Release.
   # Push the NuGet to nuget.org for a tag push or an explicit replay.
+  #
+  # Replay semantics: a workflow_dispatch with `tag` set does NOT build
+  # anything (build-native/pack above are skipped). It publishes the
+  # artifacts downloaded from the ORIGINAL Release run named
+  # by `source-run-id` (REQUIRED, fail-closed when missing) after that
+  # run has been verified to be a completed Release run of THIS
+  # repository whose commit equals the tag target: `success` is accepted
+  # outright; a `failure`/`cancelled` (interrupted publication) run is
+  # accepted ONLY when it carries the complete exact reusable artifact
+  # set, checked fail-closed before any download or write. A normal v*
+  # tag push
+  # keeps using the current run's needs-generated artifacts.
   # ------------------------------------------------------------------
   release:
     name: Publish
     runs-on: ubuntu-latest
     needs: [pack]
-    if: ${{ (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) && inputs.dry-run != 'true' }}
+    # `!cancelled()` plus accepting a skipped `pack` is what makes the
+    # replay path legal: on replay the build chain is deliberately
+    # skipped while this job still runs (artifacts come from the
+    # original run instead).
+    #
+    # A `dry-run=true` dispatch does NOT skip this job: the FULL
+    # validation chain runs (exact tag-ref verification, source-run
+    # verification, checkout, artifact downloads, inventory guard, NuGet
+    # preflight) and ONLY the write steps (GitHub Release
+    # creation/update, NuGet login, NuGet push) are gated on
+    # `inputs.dry-run != 'true'`. This gives CI a safe validate-only
+    # replay (workflow_dispatch with dry-run=true + tag + source-run-id):
+    # no GitHub Release write, no NuGet login, no push.
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) &&
+      (needs.pack.result == 'success' || needs.pack.result == 'skipped')
     environment:
       name: nuget
       url: https://www.nuget.org/packages/Ktav
@@ -59,38 +101,299 @@ jobs:
       contents: write
       actions: read
       id-token: write
+    outputs:
+      # Commit SHA the EXISTING tag ref resolves to (annotated tags
+      # resolved recursively to their commit). The GitHub Release's
+      # `target_commitish` MUST come from this output, never from
+      # `github.sha` (which on a replay dispatch is the dispatch branch
+      # head, not the tag target).
+      tag_commit: ${{ steps.verify-target.outputs.tag_commit }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+      IS_REPLAY: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
     steps:
-      - name: Require accepted CI and the exact tag target
+      # Fail-closed source-run verification BEFORE any artifact download
+      # and BEFORE any publication write: on replay, the referenced run
+      # must belong to this repository (the API path is repo-scoped), be
+      # a COMPLETED Release workflow run whose terminal conclusion is
+      # either `success`, or `failure`/`cancelled` gated on the COMPLETE
+      # exact artifact set (interrupted-publication resume), and be built
+      # from exactly the commit the release tag points at. If the
+      # historical run was tag-based, its ref must bind to the same
+      # release tag. A missing or unverified run ID aborts here.
+      - name: Verify release target, accepted CI and (on replay) the original source run
+        id: verify-target
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')"
-          test "$target" = "$GITHUB_SHA" || { echo 'tag does not match the built commit' >&2; exit 1; }
+          # FAIL-CLOSED EXACT TAG GUARD: the project package version is
+          # fixed at 0.9.0 and pack's scripts/check_native_nupkg.py
+          # rejects any tag not matching v0.9.0, so a different
+          # already-existing tag (or any other ref name) at the same
+          # commit must never be accepted here — otherwise the replay
+          # path could bind a stale artifact to a non-pack-verifiable
+          # tag identity. Enforced BEFORE any ref lookup.
+          case "$RELEASE_TAG" in
+            v0.9.0) ;;
+            *) echo "release tag must be exactly v0.9.0 (got: $RELEASE_TAG); pack's check_native_nupkg.py would reject any other tag/version (fail-closed)" >&2; exit 1 ;;
+          esac
+          # EXISTING tag ref ONLY: `git/ref/tags/<tag>` 404s unless
+          # refs/tags/<tag> literally exists, so a branch name or a bare
+          # SHA can never be accepted here (the previous loose
+          # commits-endpoint lookup resolved branches and SHAs and
+          # is deliberately gone).
+          ref_json="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")"
+          ref_kind="$(printf '%s' "$ref_json" | jq -r '.object.type')"
+          ref_sha="$(printf '%s' "$ref_json" | jq -r '.object.sha')"
+          # Annotated tags point at a tag OBJECT: resolve recursively
+          # down to the actual commit. Any other object type (tree,
+          # blob) is rejected fail-closed.
+          while [ "$ref_kind" = "tag" ]; do
+            tag_json="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$ref_sha")"
+            ref_kind="$(printf '%s' "$tag_json" | jq -r '.object.type')"
+            ref_sha="$(printf '%s' "$tag_json" | jq -r '.object.sha')"
+          done
+          case "$ref_kind" in
+            commit) ;;
+            *) echo "tag $RELEASE_TAG does not resolve to a commit (object type: $ref_kind)" >&2; exit 1 ;;
+          esac
+          target="$ref_sha"
+          echo "tag_commit=$target" >> "$GITHUB_OUTPUT"
+          if [ "$IS_REPLAY" = "true" ]; then
+            # Replay: the authorized commit is the tag target, so this
+            # (not GITHUB_SHA, which is the dispatch branch head) is the
+            # commit the source run must have built.
+            test -n "$SOURCE_RUN_ID" || { echo 'replaying a tag requires the source-run-id input naming the original Release run (fail-closed)' >&2; exit 1; }
+            case "$SOURCE_RUN_ID" in
+              ''|*[!0-9]*) echo "source-run-id must be a numeric run ID, got: $SOURCE_RUN_ID" >&2; exit 1 ;;
+            esac
+            run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \
+              --jq '{status: .status, conclusion: .conclusion, path: .path, head_sha: .head_sha, event: .event, head_branch: .head_branch}')"
+            run_status="$(printf '%s' "$run_json" | jq -r '.status')"
+            run_conclusion="$(printf '%s' "$run_json" | jq -r '.conclusion')"
+            run_path="$(printf '%s' "$run_json" | jq -r '.path')"
+            run_head_sha="$(printf '%s' "$run_json" | jq -r '.head_sha')"
+            run_event="$(printf '%s' "$run_json" | jq -r '.event')"
+            run_ref="$(printf '%s' "$run_json" | jq -r '.head_branch')"
+            test "$run_status" = "completed" || { echo "source run $SOURCE_RUN_ID is not completed (status: $run_status)" >&2; exit 1; }
+            # Terminal-conclusion policy for interrupted-publication
+            # resume: `success` is accepted outright; `failure` or
+            # `cancelled` is accepted ONLY when the source run carries
+            # the COMPLETE exact artifact set (verified below). Any other
+            # conclusion (e.g. `timed_out`, `startup_failure`) is
+            # rejected fail-closed.
+            case "$run_conclusion" in
+              success|failure|cancelled) ;;
+              *) echo "source run $SOURCE_RUN_ID has terminal conclusion '$run_conclusion', which is not resumable (fail-closed)" >&2; exit 1 ;;
+            esac
+            # `.path` is the workflow file, optionally suffixed with `@ref`
+            # by the API (e.g. `.github/workflows/release.yml@refs/tags/v1`).
+            # Normalize: accept ONLY the exact Release workflow path, with
+            # or without an `@...` suffix; any other workflow file (even
+            # with a suffix) is rejected fail-closed.
+            case "$run_path" in
+              .github/workflows/release.yml|.github/workflows/release.yml@*) ;;
+              *) echo "source run $SOURCE_RUN_ID is not a Release.yml run (path: $run_path)" >&2; exit 1 ;;
+            esac
+            test "$run_head_sha" = "$target" || { echo "source run $SOURCE_RUN_ID head_sha $run_head_sha does not match the tag target $target" >&2; exit 1; }
+            # Interrupted-publication resume gate: on failure/cancelled
+            # the build chain (build-native + pack) may still have
+            # completed and uploaded the reusable artifacts before the
+            # release job was interrupted — so terminal completeness is
+            # proven at the ARTIFACT level, fail-closed, BEFORE any
+            # download or write. The source run must carry at least the
+            # reusable artifacts REQUIRED by this workflow's download
+            # steps: one `nupkg` plus exactly one each of the six
+            # `release-asset-<rid>` uploads (rids from the native
+            # distribution matrices: linux-x64, linux-arm64, osx-x64,
+            # osx-arm64, win-x64, win-arm64). The Release run also
+            # uploads UNRELATED evidence/runtimes artifacts via the
+            # reusable workflows (native-license-evidence-<target>,
+            # runtimes-<rid>, nuget-license-evidence,
+            # csharp-cabi-gnu-candidate-<target>,
+            # csharp-gnu-consumer-<arch>, and failure-only diagnostics),
+            # which download-artifact is NOT asked for below, so their
+            # presence is allowed. The gate is per REQUIRED name:
+            # artifacts API names are unique within a run, so each
+            # required name must appear EXACTLY once (count == 1);
+            # a missing required name (count 0) or a duplicate-looking
+            # listing (count > 1) aborts fail-closed. Unrelated
+            # artifacts being expired is irrelevant (never downloaded).
+            # The download steps below additionally fail closed if a
+            # required artifact disappears between this check and the
+            # download.
+            artifact_names="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts" \
+              --jq '.artifacts[].name' | sort)"
+            mismatch=0
+            for required in nupkg \
+              release-asset-linux-x64 \
+              release-asset-linux-arm64 \
+              release-asset-osx-x64 \
+              release-asset-osx-arm64 \
+              release-asset-win-x64 \
+              release-asset-win-arm64; do
+              count="$(printf '%s\n' "$artifact_names" | grep -cx -- "$required" || true)"
+              if [ "$count" != "1" ]; then
+                echo "source run $SOURCE_RUN_ID required artifact '$required' count is $count (expected exactly 1); replay refused (fail-closed)" >&2
+                mismatch=1
+              fi
+            done
+            if [ "$mismatch" != "0" ]; then exit 1; fi
+            if [ "$run_event" = "push" ]; then
+              # Historical run was tag-based: its ref must bind to the
+              # exact release tag being replayed.
+              case "$run_ref" in
+                "$RELEASE_TAG") ;;
+                *) echo "source run $SOURCE_RUN_ID was tag-based on ref '$run_ref', which does not bind to release tag '$RELEASE_TAG'" >&2; exit 1 ;;
+              esac
+            fi
+            echo "replay source verified: run $SOURCE_RUN_ID (Release.yml, conclusion $run_conclusion, commit $run_head_sha, exact artifact set)"
+          else
+            # Normal tag push: the built commit must be the tag target.
+            test "$target" = "$GITHUB_SHA" || { echo 'tag does not match the built commit' >&2; exit 1; }
+          fi
           accepted="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI.yml \
-            --commit "$GITHUB_SHA" --status success --limit 20 --json databaseId --jq 'length')"
+            --commit "$target" --status success --limit 20 --json databaseId --jq 'length')"
           test "$accepted" -gt 0 || { echo 'no successful full CI for this commit' >&2; exit 1; }
 
+      # Minimal read-only checkout FIRST so the preflight helper (ci/) is
+      # available on this runner. It MUST run BEFORE download-artifact:
+      # actions/checkout can clean the workspace and wipe downloaded
+      # artifacts (nupkg/*.nupkg and the release assets), which would
+      # break the preflight and the release upload below. Credentials are
+      # not persisted and no publication write happens before the
+      # preflight.
+      - uses: actions/checkout@v4
+        with:
+          # Pin the checked-out preflight helper (ci/) to the exact
+          # workflow revision (github.sha). On a normal tag push this is
+          # the tag commit; on a replay dispatch it is the dispatched
+          # workflow revision, which embeds the current ci/ helper —
+          # historical tag commits may predate ci/check_nuget_published.py.
+          # Artifact binding stays tied to the validated tag SHA.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Artifacts: on a normal tag push, the current run's just-built
+      # artifacts; on a REPLAY, artifacts of the verified ORIGINAL run
+      # via the documented actions/download-artifact@v4 inputs
+      # (run-id + github-token + repository). checkout has already run,
+      # so it cannot wipe these downloads.
       - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
         with:
           pattern: release-asset-*
           path: release-assets
           merge-multiple: true
 
       - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
         with:
           name: nupkg
           path: nupkg
 
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          pattern: release-asset-*
+          path: release-assets
+          merge-multiple: true
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          name: nupkg
+          path: nupkg
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+
       - name: List artifacts
         run: ls -la release-assets/ nupkg/
 
+      # Output guard (BEFORE any publication write): the fetched
+      # artifacts must contain the EXACT expected inventory for this
+      # candidate version — precisely 18 files in release-assets/ (the
+      # six native assets, each asset's NOTICE sidecar
+      # `<asset>.NOTICE.json` and manifest sidecar
+      # `<asset>.NOTICE.manifest.json`) plus exactly one correctly named
+      # nupkg — and NOTHING else: any missing, extra, or non-file entry
+      # fails closed. On replay this also pins them to the verified
+      # source run (the downloads above are hard-bound to
+      # SOURCE_RUN_ID, whose head SHA was already checked against the
+      # tag target).
+      - name: Guard expected package and the six release assets
+        run: |
+          set -euo pipefail
+          nupkg_count="$(find nupkg -maxdepth 1 -name '*.nupkg' | wc -l)"
+          test "$nupkg_count" -eq 1 || { echo "expected exactly one nupkg artifact, found $nupkg_count" >&2; exit 1; }
+          case "$(basename "$(ls nupkg/*.nupkg)")" in
+            Ktav.0.9.0.nupkg) ;;
+            *) echo 'unexpected candidate package name or version' >&2; exit 1 ;;
+          esac
+          expected_assets=(
+            libktav_cabi-linux-amd64.so
+            libktav_cabi-linux-arm64.so
+            libktav_cabi-darwin-amd64.dylib
+            libktav_cabi-darwin-arm64.dylib
+            ktav_cabi-windows-amd64.dll
+            ktav_cabi-windows-arm64.dll
+          )
+          expected_files=()
+          for asset in "${expected_assets[@]}"; do
+            expected_files+=("$asset" "$asset.NOTICE.json" "$asset.NOTICE.manifest.json")
+          done
+          actual_files="$(cd release-assets && find . -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          expected_sorted="$(printf '%s\n' "${expected_files[@]}" | sort)"
+          if [ "$actual_files" != "$expected_sorted" ]; then
+            diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_files") >&2 || true
+            echo 'release-assets inventory does not exactly match the expected 18 files (six assets + NOTICE + NOTICE.manifest sidecars each)' >&2
+            exit 1
+          fi
+          non_files="$(find release-assets -mindepth 1 -maxdepth 1 ! -type f)"
+          if [ -n "$non_files" ]; then echo "unexpected non-file entries in release-assets: $non_files" >&2; exit 1; fi
+          echo 'expected package and the exact 18-file release-assets inventory present'
+
+      # Preflight BEFORE any publication write (release creation/update
+      # and nuget push): if the exact Ktav 0.9.0 package is already
+      # published, its package identity (ZIP members, ignoring at most one
+      # appended repository-signature member) must equal the candidate
+      # (verdict `identical`, push skipped); a confirmed 404 allows the
+      # push (verdict `not-published`); any member difference, unexpected
+      # extra/missing members, unexpected HTTP status or network failure
+      # exits nonzero and fails the job closed here.
+      - name: Preflight published Ktav 0.9.0 package identity (fail closed)
+        id: nuget-preflight
+        run: |
+          set -euo pipefail
+          pkg="$(ls nupkg/*.nupkg)"
+          case "$(basename "$pkg")" in
+            Ktav.0.9.0.nupkg) ;;
+            *) echo 'unexpected candidate package name or version' >&2; exit 1 ;;
+          esac
+          # Both successful verdicts exit 0; a nonzero exit aborts the step.
+          verdict="$(python3 -I ci/check_nuget_published.py "$pkg" Ktav 0.9.0)"
+          case "$verdict" in
+            not-published|identical) ;;
+            *) echo 'preflight returned no clear verdict' >&2; exit 1 ;;
+          esac
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
       - name: Create / update GitHub Release
+        # Write step: skipped entirely on dry-run validation.
+        if: inputs.dry-run != 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          target_commitish: ${{ github.sha }}
+          # Validated tag target commit from the exact-tag-ref lookup
+          # above — NOT github.sha, which on a replay dispatch is the
+          # dispatch branch head.
+          target_commitish: ${{ steps.verify-target.outputs.tag_commit }}
           files: |
             release-assets/*
             nupkg/*.nupkg
@@ -105,9 +408,14 @@ jobs:
           user: phpcraftdream
 
       - name: Push to NuGet
-        if: inputs.dry-run != 'true'
+        # Only push when the preflight confirmed the exact version is
+        # absent from nuget.org. If an identical package is already
+        # published, the push is skipped (no --skip-duplicate reliance);
+        # a differing package can never reach this step.
+        if: >-
+          inputs.dry-run != 'true' &&
+          steps.nuget-preflight.outputs.verdict == 'not-published'
         run: |
           dotnet nuget push nupkg/*.nupkg \
             --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} \
-            --source https://api.nuget.org/v3/index.json \
-            --skip-duplicate
+            --source https://api.nuget.org/v3/index.json
