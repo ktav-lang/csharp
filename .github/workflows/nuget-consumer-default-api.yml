@@ -67,13 +67,21 @@ jobs:
   build-native:
     uses: ./.github/workflows/native-distribution.yml
     with:
-      source-ref: ${{ github.event.pull_request.head.sha }}
+      # Inlined PR-head source expression (no workflow-level env
+      # entry exists): reusable-workflow `jobs.<id>.with` cannot
+      # reference the env context, so the expression is written out
+      # directly — the reviewed PR head on pull_request runs,
+      # github.sha on a manual workflow_dispatch (where no PR event
+      # exists).
+      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   pack:
     needs: build-native
     uses: ./.github/workflows/nuget-distribution.yml
     with:
-      source-ref: ${{ github.event.pull_request.head.sha }}
+      # Same inlined PR-head expression as build-native above: the
+      # packer builds from exactly the commit the native build used.
+      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   consumer-default-api:
     name: NuGet consumer default API / ${{ matrix.rid }}
@@ -118,9 +126,14 @@ jobs:
       EXPECTED_OS: ${{ matrix.expected-os }}
       EXPECTED_HOST_ARCH: ${{ matrix.expected-host-arch }}
       EXPECTED_DOTNET_ARCH: ${{ matrix.expected-arch }}
-      # Exact source commit expected inside the packer's identity
-      # evidence. In a PR-triggered wrapper this is the reviewed PR
-      # head; a direct manual dispatch falls back to github.sha.
+      # Inlined PR-head expression, same as the reusable-call `with`
+      # expressions above: `jobs.<job_id>.env` cannot reference the
+      # env context and no workflow-level env entry exists, so
+      # EXPECTED_SOURCE_REF inlines the expression directly. PR head
+      # SHA on
+      # pull_request events (the merge SHA is github.sha there), plain
+      # SHA otherwise: the packer's identity evidence must carry exactly
+      # the commit the native build and pack actually used.
       EXPECTED_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       # FIRST gate, before any runtime action: the HOST must be genuine

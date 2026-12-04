@@ -8,17 +8,21 @@ creation/update and `dotnet nuget push`). Contract:
   publication to proceed; print `not-published` and exit 0.
 * 200 and the published package is IDENTITY-EQUAL to the candidate ->
   print `identical` and exit 0. The caller skips the push; the release
-  flow may continue. Identity equality means: the published ZIP has the
-  exact same member-name multiset as the candidate, except for at most
-  ONE extra `.signature.p7s` member (the OPC repository-signature part
-  NuGet.org appends at upload time), every shared member's bytes are
-  byte-for-byte identical, and — for a signed package — the ONLY
-  permitted shared-member difference is the signature content-type
-  declaration added to `[Content_Types].xml` (the OPC content-type map
-  must declare the new .signature.p7s part; see
-  verify_signature_content_types). No container-level or member-level
-  hashing is used anywhere: identity is proven by byte-for-byte member
-  comparison, so hashes can never mask a differing payload.
+  flow may continue. Identity equality means: both containers parse as
+  valid ZIPs with no duplicate members AND the container bytes are
+  byte-for-byte identical. No container-level or member-level hashing
+  is used anywhere: every remaining comparison is byte-for-byte, so
+  hashes can never mask a differing payload.
+* SIGNED PACKAGES (fail closed, deliberate): a real signed `.nupkg`
+  specimen does not exist in this tree, so the exact format and
+  identity rules of a repository-signed NuGet package are UNVERIFIED.
+  If the candidate and published containers differ at all and either
+  side carries a `.signature.p7s` member, the preflight FAILS CLOSED:
+  signed NuGet format/identity cannot be accepted until verified
+  against a real signed/unsigned pair. Nothing is normalized or ignored
+  by XML structure and no guessed MIME/Content-Type value is accepted.
+  Once a real pair has been obtained and reviewed, the accepted signed
+  format can be encoded here explicitly.
 * Any other HTTP status (including redirect statuses 301/302/307/308 —
   redirects are never followed),
   any network failure, duplicate ZIP members,
@@ -39,10 +43,12 @@ FLAT_CONTAINER_TEMPLATE = (
     'https://api.nuget.org/v3-flatcontainer/{lower_id}/{version}/{lower_id}.{version}.nupkg'
 )
 
-# The OPC digital-signature part added by a repository signature
-# (NuGet.org signs packages on upload). The NuGet signing format stores
-# it as this single ZIP member (per the NuGet signed-package
-# verification format, OPC Digital Signature structure).
+# A repository digital signature (NuGet.org signs packages on upload)
+# stores its part as this ZIP member. The EXACT signed-container format
+# is unverified offline: until a real signed/unsigned pair is obtained
+# and reviewed, any non-byte-identical package carrying this member is
+# rejected (fail closed) — no XML/Content-Type normalization, no
+# guessed MIME labels, no synthetic acceptance.
 SIGNATURE_MEMBER = '.signature.p7s'
 
 
@@ -97,217 +103,44 @@ def members(archive_bytes, label):
     return seen
 
 
-CONTENT_TYPES_MEMBER = '[Content_Types].xml'
-SIGNATURE_PART_NAME = '/.signature.p7s'
-SIGNATURE_EXTENSION = 'p7s'
-
-
-CONTENT_TYPES_NS = 'http://schemas.openxmlformats.org/package/2006/content-types'
-CONTENT_TYPES_ROOT_TAG = '{%s}Types' % CONTENT_TYPES_NS
-CONTENT_TYPES_DEFAULT_TAG = '{%s}Default' % CONTENT_TYPES_NS
-CONTENT_TYPES_OVERRIDE_TAG = '{%s}Override' % CONTENT_TYPES_NS
-DEFAULT_ATTRS = frozenset(('Extension', 'ContentType'))
-OVERRIDE_ATTRS = frozenset(('PartName', 'ContentType'))
-
-
-def _whitespace_only(text):
-    return text is None or not text.strip()
-
-
-def _parse_content_types(data, label):
-    """Parse an OPC [Content_Types].xml into ({Extension: ContentType},
-    {PartName: ContentType}, root-attribute map). Fail closed on
-    anything unparseable, a root that is not exactly the OPC `Types`
-    element in the `http://schemas.openxmlformats.org/package/2006/
-    content-types` namespace, duplicate declarations, missing
-    attributes, nested child elements inside a declaration, or
-    non-whitespace text/tail content. The root-attribute map is
-    returned so the signature comparison can require it unchanged
-    between candidate and published; OPC `Types` legitimately carries
-    no attributes on real packages, and ANY root attribute appearing
-    only on the published side is a fail-closed difference. Whitespace
-    (pretty-printing) between declarations is accepted; any other text
-    is data and fails closed."""
-    import xml.etree.ElementTree as ElementTree
-    try:
-        root = ElementTree.fromstring(data)
-    except Exception as error:
-        raise SystemExit(
-            'preflight: %s has an unparsable [Content_Types].xml (fail-closed): %s'
-            % (label, error))
-    if root.tag != CONTENT_TYPES_ROOT_TAG:
-        raise SystemExit(
-            'preflight: %s has a non-OPC [Content_Types].xml root %r '
-            '(expected {%s}Types) (fail-closed)'
-            % (label, root.tag,
-               CONTENT_TYPES_ROOT_TAG[1:CONTENT_TYPES_ROOT_TAG.index('}')]))
-    if not _whitespace_only(root.text):
-        raise SystemExit(
-            'preflight: %s has non-whitespace text inside the [Content_Types].xml '
-            'root element (fail-closed)' % label)
-    if not _whitespace_only(root.tail):
-        raise SystemExit(
-            'preflight: %s has trailing data after the [Content_Types].xml root '
-            'element (fail-closed)' % label)
-    defaults = {}
-    overrides = {}
-    for element in root:
-        if not _whitespace_only(element.text) or not _whitespace_only(element.tail):
-            raise SystemExit(
-                'preflight: %s has non-whitespace text inside or after a '
-                '[Content_Types].xml declaration (fail-closed)' % label)
-        if len(element):
-            raise SystemExit(
-                'preflight: %s has a nested child element inside an OPC '
-                '[Content_Types].xml declaration %r (declarations must be empty '
-                'leaves) (fail-closed)' % (label, element.tag))
-        # Children are matched by FULL expanded QName: a foreign-namespace
-        # element (e.g. `<evil:Override …>`) is NOT an OPC declaration and
-        # must fail closed, never be dispatched by local name.
-        if element.tag == CONTENT_TYPES_DEFAULT_TAG:
-            attrs, key_attr, table = DEFAULT_ATTRS, 'Extension', defaults
-        elif element.tag == CONTENT_TYPES_OVERRIDE_TAG:
-            attrs, key_attr, table = OVERRIDE_ATTRS, 'PartName', overrides
-        else:
-            raise SystemExit(
-                'preflight: %s has an unexpected [Content_Types].xml child element %r '
-                '(only {%s}Default and {%s}Override are OPC declarations) (fail-closed)'
-                % (label, element.tag, CONTENT_TYPES_NS, CONTENT_TYPES_NS))
-        # Exact attribute-name set: every attribute must be an unqualified
-        # OPC attribute of this element kind; foreign, namespaced, extra or
-        # missing attributes fail closed (otherwise an attribute could
-        # quietly widen the map past the declaration diff).
-        attr_names = set(element.attrib)
-        if attr_names != attrs or any('}' in name for name in attr_names):
-            raise SystemExit(
-                'preflight: %s has an OPC declaration with unexpected attributes %r '
-                '(expected exactly unqualified %r) (fail-closed)'
-                % (label, sorted(element.attrib), sorted(attrs)))
-        key, content_type = element.get(key_attr), element.get('ContentType')
-        if not key or not content_type or key in table:
-            raise SystemExit(
-                'preflight: %s has a malformed or duplicate %s content-type '
-                'declaration (fail-closed)' % (label, key_attr))
-        table[key] = content_type
-    return defaults, overrides, dict(root.attrib)
-
-
-def verify_signature_content_types(candidate_xml, published_xml):
-    """Fail closed unless published_xml is candidate_xml plus EXACTLY
-    ONE new content-type declaration that targets the .signature.p7s
-    part (an Override with PartName '/.signature.p7s' or a Default with
-    Extension 'p7s') and every other declaration is unchanged.
-
-    LIMITATION (reported, deliberate): the exact MIME label NuGet writes
-    for the signature part is NOT pinned here — it cannot be confirmed
-    from offline knowledge and must not be invented. The structural
-    shape (only the signature declaration added, nothing else touched)
-    is strictly enforced instead; the declared ContentType value is
-    carried through unchanged but not validated against a guessed
-    constant. Payload members are compared byte-for-byte elsewhere, so
-    no hash can mask a differing payload."""
-    (candidate_defaults, candidate_overrides,
-     candidate_root_attrs) = _parse_content_types(candidate_xml, 'candidate package')
-    (published_defaults, published_overrides,
-     published_root_attrs) = _parse_content_types(published_xml, 'published package')
-    # The root attribute map must be EXACTLY equal: a new root attribute
-    # next to the signature declaration is an unexplained change and
-    # fails closed (a signature never needs to add root attributes).
-    if published_root_attrs != candidate_root_attrs:
-        raise SystemExit(
-            'preflight: the [Content_Types].xml root attributes changed on the signed '
-            'published package: %r -> %r (fail-closed)'
-            % (candidate_root_attrs, published_root_attrs))
-
-    new_defaults = {k: v for k, v in published_defaults.items() if candidate_defaults.get(k) != v}
-    changed_defaults = {k: v for k, v in published_defaults.items()
-                        if k in candidate_defaults and candidate_defaults[k] != v}
-    removed_defaults = set(candidate_defaults) - set(published_defaults)
-    new_overrides = {k: v for k, v in published_overrides.items() if candidate_overrides.get(k) != v}
-    changed_overrides = {k: v for k, v in published_overrides.items()
-                         if k in candidate_overrides and candidate_overrides[k] != v}
-    removed_overrides = set(candidate_overrides) - set(published_overrides)
-
-    signature_defaults = (
-        set(new_defaults) == {SIGNATURE_EXTENSION} and not changed_defaults)
-    # Order-independence: list(new_overrides) would depend on the
-    # ZIP/XML declaration order of the Override elements, so the
-    # membership test is a SET comparison — any additional Override
-    # next to the signature declaration is rejected regardless of
-    # where it appears in the document.
-    signature_overrides = (
-        set(new_overrides) == {SIGNATURE_PART_NAME} and not changed_overrides)
-    # Exactly one table may carry the signature declaration, and the
-    # OTHER table must contribute NO new declarations at all: a forged
-    # unrelated declaration on the sibling table next to a genuine
-    # signature declaration is an unexplained change and fails closed.
-    if signature_defaults:
-        unrelated_declarations = set(new_overrides)
-    elif signature_overrides:
-        unrelated_declarations = set(new_defaults)
-    else:
-        unrelated_declarations = {'<no signature declaration>'}
-    if (unrelated_declarations
-            or removed_defaults or removed_overrides
-            or changed_defaults or changed_overrides):
-        raise SystemExit(
-            'preflight: the [Content_Types].xml change on the signed published package is not '
-            'exactly one signature content-type declaration (fail-closed); candidate defaults '
-            '%r -> %r, overrides %r -> %r'
-            % (candidate_defaults, published_defaults, candidate_overrides, published_overrides))
-    if not new_defaults and not new_overrides:
-        raise SystemExit(
-            'preflight: signed published package changed [Content_Types].xml without adding any '
-            'signature content-type declaration (fail-closed)')
-
-
 def package_identity(candidate_bytes, published_bytes):
     """Return True when the published package is identity-equal to the
-    candidate under the rule documented in the module docstring: same
-    member-name multiset (modulo at most one extra .signature.p7s on the
-    published side), byte-identical contents for every shared member,
-    and — the signature member is accepted ONLY together with exactly
-    the signature content-type declaration added to [Content_Types].xml
-    (checked structurally by verify_signature_content_types); a bare
-    signature member without that map change is fail-closed. NO claim
-    is made
-    about ZIP container bytes, entry order or compression — repository
-    signing legitimately alters those. NO hashing is used: all payload
-    identity is byte-for-byte. Both sides are ALWAYS parsed and checked
-    for duplicate ZIP members first (fail-closed), even when the
-    containers are byte-identical; the byte-identical case is only then
-    accepted as trivially identical."""
+    candidate: both sides parse as valid ZIPs with no duplicate members
+    FIRST (fail-closed even when the containers are byte-identical),
+    then the container bytes must be byte-for-byte identical — nothing
+    less is accepted.
+
+    CONSERVATIVE SIGNED-PACKAGE POLICY: no real signed `.nupkg` exists
+    in this tree, so the repository-signature format/identity is
+    UNVERIFIED. Any non-byte-identical comparison where either side
+    carries a `.signature.p7s` member fails closed with an explicit
+    SystemExit; nothing is normalized or ignored by XML structure and
+    no guessed MIME/Content-Type value is accepted. Until a real
+    signed/unsigned pair is obtained and reviewed, no accepted signed
+    format is encoded here. All other payload-member comparisons remain
+    byte-for-byte with NO hashing."""
     candidate = members(candidate_bytes, 'candidate package')
     published = members(published_bytes, 'published package')
     if published_bytes == candidate_bytes:
         return True  # byte-identical containers with unique parsed members
+    if SIGNATURE_MEMBER in candidate or SIGNATURE_MEMBER in published:
+        raise SystemExit(
+            'preflight: the candidate/published containers differ and carry a %r '
+            'repository-signature member; signed NuGet format/identity cannot be '
+            'accepted until verified against a real signed/unsigned package pair '
+            '(fail-closed: no XML normalization, no guessed MIME labels, no '
+            'synthetic acceptance)' % SIGNATURE_MEMBER)
     extra = set(published) - set(candidate)
     missing = set(candidate) - set(published)
     if missing:
         raise SystemExit(
             'preflight: published package lacks candidate members %r (fail-closed)'
             % sorted(missing))
-    if extra - {SIGNATURE_MEMBER}:
+    if extra:
         raise SystemExit(
             'preflight: published package carries unexpected extra members %r (fail-closed)'
-            % sorted(extra - {SIGNATURE_MEMBER}))
+            % sorted(extra))
     differing = [name for name in candidate if candidate[name] != published[name]]
-    if extra == {SIGNATURE_MEMBER}:
-        # The ONLY shape a repository-signed package may take: the
-        # appended signature part AND its OPC content-type declaration
-        # added to [Content_Types].xml. A bare signature member with an
-        # unchanged (or otherwise-changed) map is NOT a shape real
-        # signing produces — fail closed even when every payload byte
-        # is identical.
-        if differing != [CONTENT_TYPES_MEMBER]:
-            raise SystemExit(
-                'preflight: published package appends %r without exactly the required '
-                '%s change (shared-member differences: %r); a genuine repository signature '
-                'declares its part in the OPC content-type map (fail-closed)'
-                % (SIGNATURE_MEMBER, CONTENT_TYPES_MEMBER, sorted(differing) or 'none'))
-        verify_signature_content_types(
-            candidate[CONTENT_TYPES_MEMBER], published[CONTENT_TYPES_MEMBER])
-        return True
     if differing:
         raise SystemExit(
             'preflight: published package members differ from the candidate: %r; '

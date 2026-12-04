@@ -281,12 +281,46 @@ jobs:
       # via the documented actions/download-artifact@v4 inputs
       # (run-id + github-token + repository). checkout has already run,
       # so it cannot wipe these downloads.
+      #
+      # NO `pattern:`/`merge-multiple:` selector here: a broad
+      # release-asset-* pattern merged into one directory would let any
+      # extra matching artifact in the source run overwrite the expected
+      # release assets before the inventory guard runs. Each of the SIX
+      # explicitly verified required artifact names (the same names the
+      # verify-target step checks with count == 1) is downloaded by its
+      # exact name into its OWN staging directory; an assembly step below
+      # then flattens them fail-closed (any duplicate filename across
+      # artifacts refuses the publication).
       - uses: actions/download-artifact@v4
         if: env.IS_REPLAY != 'true'
         with:
-          pattern: release-asset-*
-          path: release-assets
-          merge-multiple: true
+          name: release-asset-linux-x64
+          path: release-assets-staging/linux-x64
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
+        with:
+          name: release-asset-linux-arm64
+          path: release-assets-staging/linux-arm64
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
+        with:
+          name: release-asset-osx-x64
+          path: release-assets-staging/osx-x64
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
+        with:
+          name: release-asset-osx-arm64
+          path: release-assets-staging/osx-arm64
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
+        with:
+          name: release-asset-win-x64
+          path: release-assets-staging/win-x64
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY != 'true'
+        with:
+          name: release-asset-win-arm64
+          path: release-assets-staging/win-arm64
 
       - uses: actions/download-artifact@v4
         if: env.IS_REPLAY != 'true'
@@ -297,9 +331,48 @@ jobs:
       - uses: actions/download-artifact@v4
         if: env.IS_REPLAY == 'true'
         with:
-          pattern: release-asset-*
-          path: release-assets
-          merge-multiple: true
+          name: release-asset-linux-x64
+          path: release-assets-staging/linux-x64
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          name: release-asset-linux-arm64
+          path: release-assets-staging/linux-arm64
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          name: release-asset-osx-x64
+          path: release-assets-staging/osx-x64
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          name: release-asset-osx-arm64
+          path: release-assets-staging/osx-arm64
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          name: release-asset-win-x64
+          path: release-assets-staging/win-x64
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: actions/download-artifact@v4
+        if: env.IS_REPLAY == 'true'
+        with:
+          name: release-asset-win-arm64
+          path: release-assets-staging/win-arm64
           run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -312,6 +385,36 @@ jobs:
           run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
+
+      # Assemble the flat publish directory from the per-artifact staging
+      # directories, FAIL-CLOSED on any duplicate filename (including
+      # collisions across artifacts): the destination path
+      # release-assets/<basename> starts EMPTY, so any file whose target
+      # path already exists is a duplicate basename and aborts. The
+      # artifact-controlled basename is NEVER used as an associative-
+      # array subscript; duplicate detection is purely a filesystem
+      # existence check against the already-empty destination, so an
+      # unexpected second copy of a release asset can never silently
+      # overwrite the expected one before the inventory guard below.
+      - name: Assemble release-assets from isolated per-artifact downloads
+        run: |
+          set -euo pipefail
+          rm -rf release-assets
+          mkdir -p release-assets
+          for rid in linux-x64 linux-arm64 osx-x64 osx-arm64 win-x64 win-arm64; do
+            dir="release-assets-staging/$rid"
+            test -d "$dir" || { echo "missing staging directory for $rid" >&2; exit 1; }
+            while IFS= read -r -d '' file; do
+              name="$(basename "$file")"
+              dest="release-assets/$name"
+              if [ -e "$dest" ]; then
+                echo "duplicate release-asset filename across artifacts: $name (release-assets/$name already exists from an earlier rid, also in $rid); refusing to assemble (fail-closed)" >&2
+                exit 1
+              fi
+              cp "$file" "$dest"
+            done < <(find "$dir" -type f -print0 | sort -z)
+          done
+          echo "assembled release-assets with no filename collisions ($(ls release-assets | wc -l) files)"
 
       - name: List artifacts
         run: ls -la release-assets/ nupkg/
@@ -361,12 +464,14 @@ jobs:
 
       # Preflight BEFORE any publication write (release creation/update
       # and nuget push): if the exact Ktav 0.9.0 package is already
-      # published, its package identity (ZIP members, ignoring at most one
-      # appended repository-signature member) must equal the candidate
-      # (verdict `identical`, push skipped); a confirmed 404 allows the
-      # push (verdict `not-published`); any member difference, unexpected
-      # extra/missing members, unexpected HTTP status or network failure
-      # exits nonzero and fails the job closed here.
+      # published, it must be BYTE-IDENTICAL to the candidate (verdict
+      # `identical`, push skipped); a confirmed 404 allows the
+      # push (verdict `not-published`); any container difference —
+      # including any non-byte-identical package carrying a
+      # `.signature.p7s` repository-signature member, whose real format
+      # is unverified until a genuine signed/unsigned pair is reviewed —
+      # an unexpected extra/missing member, unexpected HTTP status or
+      # network failure exits nonzero and fails the job closed here.
       - name: Preflight published Ktav 0.9.0 package identity (fail closed)
         id: nuget-preflight
         run: |
@@ -401,7 +506,12 @@ jobs:
           generate_release_notes: true
 
       - name: Log in to NuGet with OIDC
-        if: inputs.dry-run != 'true'
+        # Both gates: no OIDC login on dry-run validation, and an
+        # already-identical replay (verdict `identical`) never needs
+        # (or obtains) credentials at all.
+        if: >-
+          inputs.dry-run != 'true' &&
+          steps.nuget-preflight.outputs.verdict == 'not-published'
         id: nuget-login
         uses: NuGet/login@v1
         with:

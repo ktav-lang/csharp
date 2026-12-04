@@ -62,16 +62,34 @@ abort 'delegated consumer workflow must not run on pull_request (it is the singl
 abort 'missing consumer workflow_call/dispatch contract' unless consumer_triggers.is_a?(Hash) && consumer_triggers.key?('workflow_call') && consumer_triggers.key?('workflow_dispatch')
 consumer_jobs = consumer.fetch('jobs')
 abort 'delegated consumer workflow must contain exactly build-native, pack and the consumer job (no redundant distributions)' unless consumer_jobs.keys.sort == %w[build-native consumer-default-api pack].sort
+# No workflow-level SOURCE_REF env entry exists: reusable-workflow
+# `with` and `jobs.<job_id>.env` cannot reference the env context, so
+# every source-ref use (the two delegated calls and the
+# EXPECTED_SOURCE_REF identity gate) inlines the PR-head expression
+# directly: the reviewed PR head on pull_request runs, github.sha on a
+# manual workflow_dispatch (where no PR event exists). A bare
+# github.sha would pin the merge commit on PR runs, and an
+# env.SOURCE_REF reference would silently evaluate to empty.
+consumer_text = File.read(consumer_path)
 consumer_native = consumer_jobs.fetch('build-native')
 abort 'delegated native build differs from the CI producer' unless consumer_native.fetch('uses') == path
-abort 'consumer native workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)' unless consumer_native.fetch('with').fetch('source-ref') == '${{ github.event.pull_request.head.sha }}'
 consumer_pack = consumer_jobs.fetch('pack')
+actual_source_refs = [
+  consumer_native.fetch('with').fetch('source-ref'),
+  consumer_pack.fetch('with').fetch('source-ref'),
+  consumer_jobs.fetch('consumer-default-api').fetch('env').fetch('EXPECTED_SOURCE_REF')
+]
+abort 'consumer source-ref expressions must be inlined (env.SOURCE_REF does not exist and is unusable in with/env contexts)' if actual_source_refs.any? { |value| value.to_s.include?('env.SOURCE_REF') }
+abort 'consumer native workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)' unless consumer_native.fetch('with').fetch('source-ref') == '${{ github.event.pull_request.head.sha || github.sha }}'
+# Check the PARSED source-ref values, never the raw workflow text (a
+# YAML comment may legitimately mention env.SOURCE_REF): the env-context
+# guard above runs for all three actual values BEFORE either exact-
+# equality gate below.
 abort 'delegated NuGet pack differs from the CI producer' unless consumer_pack.fetch('uses') == pack_path && Array(consumer_pack.fetch('needs')).include?('build-native')
-abort 'consumer pack workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)' unless consumer_pack.fetch('with').fetch('source-ref') == '${{ github.event.pull_request.head.sha }}'
+abort 'consumer pack workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)' unless consumer_pack.fetch('with').fetch('source-ref') == '${{ github.event.pull_request.head.sha || github.sha }}'
 abort 'delegated consumer must run after the pack' unless Array(consumer_jobs.fetch('consumer-default-api').fetch('needs')).include?('pack')
 consumer_rids = consumer_jobs.fetch('consumer-default-api').fetch('strategy').fetch('matrix').fetch('include').map { |item| item.fetch('rid') }.sort
 abort 'delegated consumer matrix is not the six genuine RIDs' unless consumer_rids == expected.values.map { |pair| pair.first }.sort
-consumer_text = File.read(consumer_path)
 abort 'delegated consumer does not install the exact candidate package version' unless consumer_text.include?('dotnet add package Ktav --version 0.9.0')
 abort 'delegated consumer does not pin the candidate to the local pack source only' unless consumer_text.include?('<package pattern="Ktav" />')
 # Package identity contract: the consumer must download exactly the
@@ -87,25 +105,66 @@ abort 'consumer must download exactly the nupkg and the packer package-identity 
 abort 'consumer package identity source ref must prefer the PR head over the merge commit (github.sha is the merge SHA on pull_request events)' unless consumer_job.fetch('env').fetch('EXPECTED_SOURCE_REF') == '${{ github.event.pull_request.head.sha || github.sha }}'
 abort 'consumer must verify the downloaded nupkg SHA-256 against the packer identity JSON' unless consumer_text.include?("identity.get('package_sha256') != package_hash") && consumer_text.include?("identity.get('package') != os.path.basename(package)") && consumer_text.include?("identity.get('schema_version') != 1") && consumer_text.include?("identity.get('source_ref') != expected_source") && consumer_text.include?("os.path.join('identity', 'nuget-notice-verification.json')")
 abort 'consumer must report the verified package digest per RID in the step summary' unless consumer_text.include?('GITHUB_STEP_SUMMARY') && consumer_text.include?('packer identity package_sha256')
-# The PR wrapper runs on pull_request, so inside the delegated
-# workflow_call the exact source pin is the caller's
-# '${{ github.event.pull_request.head.sha }}' (the old explicit
-# forward); '${{ github.sha }}' would pin the merge commit instead.
+# The PR wrapper runs on pull_request, so the source-ref forwarded to
+# the delegated calls resolves to the caller's PR head (the old
+# explicit forward); '${{ github.sha }}' would pin the merge commit
+# instead. Neither reusable-workflow `with` nor `jobs.<job_id>.env`
+# can use the env context, so the PR-head expression is checked INLINE
+# in the delegated calls AND in the job-level EXPECTED_SOURCE_REF gate.
 abort 'native CI source must not replay the historical 0.8.1 evidence pin as new proof' if consumer_native.fetch('with').fetch('source-ref') == '85ae0b1a1fbb67460ac501099ef0739797f786d6'
 release = YAML.load_file('.github/workflows/release.yml').fetch('jobs')
 abort 'production build differs from CI' unless release.fetch('build-native').fetch('uses') == path && release.fetch('build-native').fetch('with').fetch('source-ref') == '${{ github.sha }}'
 abort 'NuGet pack lacks native gate' unless Array(release.fetch('pack').fetch('needs')).include?('build-native')
 abort 'publication lacks package gate' unless Array(release.fetch('release').fetch('needs')).include?('pack')
 downloads = release.fetch('release').fetch('steps').select { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
-# FOUR downloads: current-run (release assets + nupkg) and replay
-# (release assets + nupkg), in that order.
-abort 'unsafe publication artifact selector' unless downloads.map { |step| step.fetch('with').slice('name', 'pattern') } == [{'pattern' => 'release-asset-*'}, {'name' => 'nupkg'}, {'pattern' => 'release-asset-*'}, {'name' => 'nupkg'}]
-abort 'wrong current/replay download split' unless downloads.take(2).all? { |step| step.fetch('if') == "env.IS_REPLAY != 'true'" } && downloads.drop(2).all? { |step| step.fetch('if') == "env.IS_REPLAY == 'true'" }
-abort 'unsafe replay artifact source' unless downloads.drop(2).all? { |step|
+# FOURTEEN downloads: current-run (six EXACT release-asset names + nupkg)
+# and replay (six + nupkg), in that order. Each required release-asset
+# name is downloaded by NAME into its OWN staging directory — a broad
+# `pattern:`/`merge-multiple:` selector can never appear here (it would
+# let extra matching artifacts overwrite expected release assets).
+rids = %w[linux-x64 linux-arm64 osx-x64 osx-arm64 win-x64 win-arm64]
+# Current run: six release assets THEN nupkg; replay: the same six
+# assets THEN nupkg — exactly the order declared in release.yml.
+expected_downloads = (
+  rids.map { |rid| { 'name' => "release-asset-#{rid}", 'path' => "release-assets-staging/#{rid}" } } +
+  [{ 'name' => 'nupkg', 'path' => 'nupkg' }] +
+  rids.map { |rid| { 'name' => "release-asset-#{rid}", 'path' => "release-assets-staging/#{rid}" } } +
+  [{ 'name' => 'nupkg', 'path' => 'nupkg' }]
+)
+abort 'unsafe publication artifact selector' unless downloads.map { |step| step.fetch('with').slice('name', 'pattern', 'path') } == expected_downloads
+abort 'wrong current/replay download split' unless downloads.take(7).all? { |step| step.fetch('if') == "env.IS_REPLAY != 'true'" } && downloads.drop(7).all? { |step| step.fetch('if') == "env.IS_REPLAY == 'true'" }
+abort 'unsafe replay artifact source' unless downloads.drop(7).all? { |step|
   with = step['with'].is_a?(Hash) ? step['with'] : {}
   with['run-id'] == '${{ env.SOURCE_RUN_ID }}' && with['github-token'] == '${{ github.token }}' && with['repository'] == '${{ github.repository }}'
 }
+# Fail-closed assembly: the flat publish directory must be built from
+# the isolated per-artifact staging directories with an explicit
+# duplicate-filename refusal — a silent overwrite across artifacts can
+# never reach the inventory guard.
 release_steps = release.fetch('release').fetch('steps')
+assembly = release_steps.find { |step| step['name'] == 'Assemble release-assets from isolated per-artifact downloads' }
+assembly_text = assembly && assembly['run'].to_s
+abort 'missing fail-closed release-assets assembly step' unless assembly && !assembly.key?('if') && assembly_text&.include?('release-assets-staging') && assembly_text.include?('duplicate release-asset filename across artifacts') && assembly_text.include?('set -euo pipefail')
+# The refusal message alone is not the guard: duplicate detection must
+# be the filesystem existence check against the destination, with a
+# fail-closed exit before the copy. Removing only the message (or the
+# check itself) must still abort here.
+abort 'missing fail-closed release-assets assembly step' unless begin
+  guard_marker = 'if [ -e "$dest" ]; then'
+  guard_index = assembly_text&.index(guard_marker)
+  # Nil-safe and fail-closed: any missing anchor (or a guard whose
+  # closing `fi` cannot be located) aborts the whole check. The closer
+  # must be a standalone `fi` line (optional horizontal indentation)
+  # after the guard — a plain substring search would otherwise match the
+  # `fi` prefix inside the guard's own error text (e.g. `filename`).
+  close_match = guard_index &&
+    assembly_text.match(/\n[ \t]*fi[ \t]*(?=\n)/, guard_index + guard_marker.length)
+  close_index = close_match && close_match.begin(0)
+  body = guard_index && close_index ? assembly_text[(guard_index + guard_marker.length)...close_index] : nil
+  refusal_index = body && body.index('exit 1')
+  copy_index = close_index && assembly_text.index('cp "$file" "$dest"', close_index)
+  guard_index && close_index && refusal_index && copy_index
+end
 checkout_index = release_steps.index { |step| step['uses'].to_s.start_with?('actions/checkout@') }
 download_index = release_steps.index { |step| step['uses'].to_s.start_with?('actions/download-artifact@') }
 abort 'checkout must precede the artifact downloads (checkout can wipe downloaded artifacts)' unless checkout_index && download_index && checkout_index < download_index
@@ -124,6 +183,11 @@ abort 'release verifier must fail closed unless the release tag is exactly v0.9.
 abort 'release verifier must keep an exact allowed `v0.9.0) ;;` case branch (a wildcard-accepted tag bypasses the exact tag guard)' unless guard_text&.include?('v0.9.0) ;;')
 gh_release = release_steps.find { |step| step['uses'].to_s.start_with?('softprops/action-gh-release@') }
 abort 'GitHub Release write must be gated on dry-run' unless gh_release && gh_release['if'].to_s.include?("inputs.dry-run != 'true'")
+# OIDC login must carry BOTH gates: dry-run validation never logs in,
+# and an already-identical replay (preflight verdict `identical`) must
+# not request an OIDC token at all.
+nuget_login = release_steps.find { |step| step['uses'].to_s.start_with?('NuGet/login@') }
+abort 'NuGet OIDC login must be gated on both dry-run and the not-published preflight verdict' unless nuget_login && nuget_login['if'].to_s.include?("inputs.dry-run != 'true'") && nuget_login['if'].to_s.include?("steps.nuget-preflight.outputs.verdict == 'not-published'")
 abort 'target_commitish must be the validated tag commit, never github.sha' unless gh_release.fetch('with').fetch('target_commitish') == '${{ steps.verify-target.outputs.tag_commit }}'
 abort 'release job must NOT be skipped by dry-run (validate-only replay path)' if release.fetch('release')['if'].to_s.include?('inputs.dry-run')
 producer = release.fetch('pack')

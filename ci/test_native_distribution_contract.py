@@ -60,7 +60,11 @@ class NativeDistributionContractTests(unittest.TestCase):
         self.reject(RELEASE, '    needs: [build-native]\n', '    needs: [missing-native]\n', 'NuGet pack lacks native gate')
 
     def test_broad_release_artifact_selector_is_rejected(self):
-        self.reject(RELEASE, "        if: env.IS_REPLAY != 'true'\n        with:\n          pattern: release-asset-*\n", "        if: env.IS_REPLAY != 'true'\n        with:\n          pattern: 'native-*'\n", 'unsafe publication artifact selector')
+        # Reintroducing the historical broad pattern+merge-multiple
+        # selector (or any unnamed/pattern download) breaks the exact
+        # fourteen-download contract: six named release-asset downloads
+        # per run mode, each into its own directory, plus nupkg.
+        self.reject(RELEASE, "        if: env.IS_REPLAY != 'true'\n        with:\n          name: release-asset-linux-x64\n          path: release-assets-staging/linux-x64\n", "        if: env.IS_REPLAY != 'true'\n        with:\n          pattern: release-asset-*\n          path: release-assets\n          merge-multiple: true\n", 'unsafe publication artifact selector')
 
     # --- PR wrapper delegation contract (single consumer job) ---
 
@@ -90,17 +94,46 @@ class NativeDistributionContractTests(unittest.TestCase):
         self.reject(CONSUMER, '  pack:\n', '  packing:\n', 'delegated workflow must contain exactly build-native, pack and the consumer job')
 
     def test_delegated_build_source_changed_is_rejected(self):
-        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha }}\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: fixed-unreviewed-source\n', 'delegated native build differs from the CI producer')
+        # `with` cannot reference env, so the PR-head expression is
+        # inlined directly in the delegated calls; any other value (a
+        # fixed pin or a bare github.sha) must be rejected.
+        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: fixed-unreviewed-source\n', 'consumer native workflow source SHA must be pull_request.head.sha (not the github.sha merge commit)')
+
+    def test_delegated_build_source_env_reference_is_rejected(self):
+        # No workflow-level SOURCE_REF env entry exists and reusable-
+        # workflow `with` cannot use the env context anyway: each
+        # delegated call must keep the inlined PR-head expression, and
+        # an env.SOURCE_REF reference (which would silently evaluate
+        # to empty) must be rejected.
+        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ env.SOURCE_REF }}\n', 'consumer source-ref expressions must be inlined (env.SOURCE_REF does not exist and is unusable in with/env contexts)')
+
+    def test_delegated_pack_source_env_reference_is_rejected(self):
+        self.reject(CONSUMER, '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n', '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ env.SOURCE_REF }}\n', 'consumer source-ref expressions must be inlined (env.SOURCE_REF does not exist and is unusable in with/env contexts)')
 
     def test_delegated_build_source_merge_commit_is_rejected(self):
         # The old contract bug: the delegated native build pinned
         # github.sha, which inside a pull_request-triggered wrapper is
         # the MERGE commit, not the reviewed PR head. The checker must
         # reject exactly that regression with a controlled reason.
-        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha }}\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.sha }}\n', 'consumer native workflow source SHA must be pull_request.head.sha')
+        self.reject(CONSUMER, '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n', '  build-native:\n    uses: ./.github/workflows/native-distribution.yml\n    with:\n      source-ref: ${{ github.sha }}\n', 'consumer native workflow source SHA must be pull_request.head.sha')
 
     def test_delegated_pack_source_merge_commit_is_rejected(self):
-        self.reject(CONSUMER, '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha }}\n', '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.sha }}\n', 'consumer pack workflow source SHA must be pull_request.head.sha')
+        self.reject(CONSUMER, '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.event.pull_request.head.sha || github.sha }}\n', '  pack:\n    needs: build-native\n    uses: ./.github/workflows/nuget-distribution.yml\n    with:\n      source-ref: ${{ github.sha }}\n', 'consumer pack workflow source SHA must be pull_request.head.sha')
+
+    def test_oidc_login_without_preflight_gate_is_rejected(self):
+        # An already-identical replay (preflight verdict `identical`)
+        # must never request an OIDC token: dropping the preflight gate
+        # from the NuGet login would make replay runs depend on OIDC.
+        self.reject(RELEASE, "        if: >-\n          inputs.dry-run != 'true' &&\n          steps.nuget-preflight.outputs.verdict == 'not-published'\n        id: nuget-login\n", "        if: inputs.dry-run != 'true'\n        id: nuget-login\n", 'NuGet OIDC login must be gated on both dry-run and the not-published preflight verdict')
+
+    def test_github_release_write_gates_preserved(self):
+        # Sanity anchor for the OIDC mutation above: the exact both-gate
+        # condition sits on the NuGet login step (the push step carries
+        # the same condition text, so anchor on the step id).
+        with open(ROOT / RELEASE, encoding='utf-8') as handle:
+            text = handle.read()
+        self.assertEqual(
+            text.count("steps.nuget-preflight.outputs.verdict == 'not-published'\n        id: nuget-login\n"), 1)
 
     def test_wrapper_without_pull_request_trigger_is_rejected(self):
         # The delegated head-SHA pin is only meaningful when the caller
@@ -134,8 +167,11 @@ class NativeDistributionContractTests(unittest.TestCase):
         # The identity source_ref comparison must target the PR head
         # (falling back to github.sha only when no PR event exists, e.g.
         # a manual dispatch): pinning plain github.sha would compare
-        # against the merge commit on PR runs.
+        # against the merge commit on PR runs. The expression must be
+        # inlined — `jobs.<job_id>.env` cannot reference the env
+        # context, so '${{ env.SOURCE_REF }}' is unavailable there too.
         self.reject(CONSUMER, '      EXPECTED_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}\n', '      EXPECTED_SOURCE_REF: ${{ github.sha }}\n', 'consumer package identity source ref must prefer the PR head over the merge commit')
+        self.reject(CONSUMER, '      EXPECTED_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}\n', '      EXPECTED_SOURCE_REF: ${{ env.SOURCE_REF }}\n', 'consumer source-ref expressions must be inlined (env.SOURCE_REF does not exist and is unusable in with/env contexts)')
 
     def test_consumer_identity_digest_comparison_removed_is_rejected(self):
         # The consumer must compare the downloaded archive's SHA-256
@@ -150,6 +186,13 @@ class NativeDistributionContractTests(unittest.TestCase):
         # a CONTROLLED rejection ('unsafe replay artifact source'), not a
         # KeyError from Hash#fetch inside the checker.
         self.reject(RELEASE, "        if: env.IS_REPLAY == 'true'\n        with:\n          name: nupkg\n          path: nupkg\n          run-id: ${{ env.SOURCE_RUN_ID }}\n", "        if: env.IS_REPLAY == 'true'\n        with:\n          name: nupkg\n          path: nupkg\n", 'unsafe replay artifact source')
+
+    def test_current_run_download_without_own_directory_is_rejected(self):
+        # Each named release-asset artifact must land in its OWN staging
+        # directory; merging them (or the nupkg layout) would allow a
+        # silent cross-artifact overwrite before the fail-closed assembly
+        # and the inventory guard run.
+        self.reject(RELEASE, "        if: env.IS_REPLAY != 'true'\n        with:\n          name: release-asset-osx-arm64\n          path: release-assets-staging/osx-arm64\n", "        if: env.IS_REPLAY != 'true'\n        with:\n          name: release-asset-osx-arm64\n          path: release-assets\n", 'unsafe publication artifact selector')
 
     def test_replay_download_without_github_token_pin_is_rejected(self):
         # The anchor must be UNIQUE: BOTH replay downloads (release
@@ -210,6 +253,16 @@ class NativeDistributionContractTests(unittest.TestCase):
         # replay path): the job runs the full validation chain and only
         # the write steps are gated.
         self.reject(RELEASE, "      (needs.pack.result == 'success' || needs.pack.result == 'skipped')", "      (needs.pack.result == 'success' || needs.pack.result == 'skipped') &&\n      inputs.dry-run != 'true'", 'release job must NOT be skipped by dry-run')
+
+    def test_collision_assembly_guard_removal_is_rejected(self):
+        # The assembly step must keep the explicit filesystem duplicate
+        # check (`[ -e "$dest" ]` with a fail-closed exit before the
+        # copy): without it, a second artifact carrying an unexpected
+        # copy of a release asset would silently overwrite the expected
+        # file before the inventory guard runs. Mutating the check (not
+        # just the refusal message) must be rejected by the static
+        # checker with the controlled assembly-guard reason.
+        self.reject(RELEASE, '              if [ -e "$dest" ]; then\n', '              if false && [ -e "$dest" ]; then\n', 'missing fail-closed release-assets assembly step')
 
 
 if __name__ == '__main__':

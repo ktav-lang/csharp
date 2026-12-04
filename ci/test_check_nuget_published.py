@@ -1,6 +1,15 @@
 """CI regressions for ci/check_nuget_published.py: equality, mismatch,
-not-found, error and repository-signature flows (injected fetch; no
-network access, no absolute paths)."""
+not-found, error and the conservative fail-closed signed-package policy
+(injected fetch; no network access, no absolute paths).
+
+Signed-package policy under test: NO real signed `.nupkg` exists in this
+tree, so the repository-signature format/identity is UNVERIFIED. The
+synthetic positive test that once accepted a placeholder-MIME signed
+package as identity-equal has been REMOVED — it proved only a synthetic
+shape, not NuGet.org compatibility. Any non-byte-identical container
+pair where either side carries `.signature.p7s` must fail closed until
+a real signed/unsigned pair is obtained and reviewed; the accepted
+signed format must not be invented here."""
 
 import importlib.util
 import io
@@ -97,9 +106,29 @@ class CheckNugetPublishedTest(unittest.TestCase):
         self.assertEqual(verdict, 'not-published')
 
     def test_identical_published_bytes_are_accepted(self):
-        # Valid ZIP candidate, byte-identical published container.
+        # POSITIVE (content-based): valid ZIP candidate, byte-identical
+        # unsigned published container is identity-equal — no bytes are
+        # changed, so no signature question even arises.
         verdict = self.probe(lambda url: (200, CANDIDATE), candidate=CANDIDATE)
         self.assertEqual(verdict, 'identical')
+
+    def test_altered_payload_member_fails_closed_byte_by_byte(self):
+        # POSITIVE/NEGATIVE pair (content-based, unsigned): a recompressed
+        # container whose members are all byte-identical but whose bytes
+        # differ is NOT accepted, and any altered payload member byte is
+        # caught by direct byte comparison — no hash is involved.
+        candidate = zip_bytes(CANDIDATE_ENTRIES)
+        recompressed = zip_bytes(list(reversed(CANDIDATE_ENTRIES)))
+        self.assertNotEqual(candidate, recompressed)
+        with self.assertRaises(SystemExit) as context:
+            self.probe(lambda url: (200, recompressed), candidate=candidate)
+        self.assertIn('without a repository signature', str(context.exception))
+
+        tampered = [(name, data + b'X') if name == 'lib/net8.0/Ktav.dll' else (name, data)
+                    for name, data in CANDIDATE_ENTRIES]
+        with self.assertRaises(SystemExit) as context:
+            self.probe(lambda url: (200, zip_bytes(tampered)), candidate=candidate)
+        self.assertIn('members differ', str(context.exception))
 
     def test_identical_non_zip_bytes_fail_closed(self):
         # Even byte-identical non-ZIP bytes are rejected: the helper
@@ -109,16 +138,14 @@ class CheckNugetPublishedTest(unittest.TestCase):
             self.probe(lambda url: (200, raw), candidate=raw)
         self.assertIn('not a readable ZIP container', str(context.exception))
 
-    @staticmethod
-    def signed_published_entries(content_types_xml):
-        """A realistic repository-signed package: the candidate payload
-        members byte-for-byte, the [Content_Types].xml updated with the
-        OPC declaration for the new .signature.p7s part, and the
-        appended signature member. The declared ContentType value is a
-        LOCAL PLACEHOLDER: the exact MIME label NuGet writes cannot be
-        confirmed from offline knowledge, so neither this test nor the
-        helper pins it — the helper enforces the structural shape (only
-        the signature declaration added, everything else unchanged)."""
+    # ---- conservative signed-package policy: FAIL CLOSED ----
+
+    def signed_published_entries(self, content_types_xml):
+        """A SYNTHETIC repository-signed shape used ONLY for negative
+        tests: candidate payload members with an arbitrary (fictitious)
+        Content-Type declaration for the .signature.p7s part and the
+        appended signature member. No MIME label is claimed to be real —
+        the helper must reject this entire class without inspecting it."""
         updated = content_types_xml.replace(
             b'</Types>',
             b'  <Override PartName="/.signature.p7s" '
@@ -129,34 +156,49 @@ class CheckNugetPublishedTest(unittest.TestCase):
                    for name, data in CANDIDATE_ENTRIES]
         return entries + [(module.SIGNATURE_MEMBER, b'signature-blob')]
 
-    def test_repository_signed_published_package_is_identity_equal(self):
-        # SCOPE LIMITATION (reported, not a NuGet.org compatibility
-        # claim): no verifiably signed real package specimen exists in
-        # this offline tree, so this positive case proves ONLY that the
-        # STRUCTURAL rule (payload byte-equality + exactly one appended
-        # signature member + exactly one signature content-type
-        # declaration, nothing else changed) accepts the canonical
-        # signed shape built here with a LOCAL placeholder MIME label.
-        # It does NOT prove acceptance of a real NuGet.org-signed
-        # package. The negative cases below still fail closed on any
-        # partial table difference on EITHER the Default or the
-        # Override side.
-        #
-        # NuGet.org appends an OPC repository signature (.signature.p7s)
-        # and must declare the new part in the OPC content-type map;
-        # container bytes differ, every payload member byte does not.
-        # Under the structural rule this must be treated as
-        # identity-equal (structure-level acceptance only).
+    def test_signed_package_with_placeholder_content_type_fails_closed(self):
+        # NEGATIVE regression replacing the removed synthetic positive
+        # test: a published container that differs from the candidate and
+        # carries `.signature.p7s` with a fictitious/any Content-Type
+        # must fail closed — the signed NuGet format is unverified
+        # against a real signed/unsigned pair, so nothing may be
+        # normalized, guessed or accepted here.
         candidate = zip_bytes(CANDIDATE_ENTRIES)
         candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
         published = zip_bytes(self.signed_published_entries(candidate_types))
         self.assertNotEqual(candidate, published)  # container bytes really differ
-        verdict = self.probe(lambda url: (200, published), candidate=candidate)
-        self.assertEqual(verdict, 'identical')
+        with self.assertRaises(SystemExit) as context:
+            self.probe(lambda url: (200, published), candidate=candidate)
+        self.assertIn('signed NuGet format/identity cannot be accepted',
+                      str(context.exception))
+        self.assertIn('real signed/unsigned package pair', str(context.exception))
 
-    def test_signed_package_changing_payload_and_not_just_signature_metadata_fails_closed(self):
-        # A changed payload member next to the signature part: byte
-        # comparison must catch it — no hash may mask the difference.
+    def test_bare_signature_member_without_content_types_change_fails_closed(self):
+        # A bare .signature.p7s member with an UNCHANGED map: same
+        # fail-closed signed-package policy.
+        candidate = zip_bytes(CANDIDATE_ENTRIES)
+        published = zip_bytes(CANDIDATE_ENTRIES + [(module.SIGNATURE_MEMBER, b'signature-blob')])
+        with self.assertRaises(SystemExit) as context:
+            self.probe(lambda url: (200, published), candidate=candidate)
+        self.assertIn('signed NuGet format/identity cannot be accepted',
+                      str(context.exception))
+
+    def test_signature_member_on_candidate_side_with_differing_container_fails_closed(self):
+        # If the CANDIDATE itself carries a signature member and the
+        # published container differs byte-wise, the same fail-closed
+        # policy applies — the format is unverified either way.
+        candidate = zip_bytes(CANDIDATE_ENTRIES + [(module.SIGNATURE_MEMBER, b'sig')])
+        published = zip_bytes(CANDIDATE_ENTRIES + [(module.SIGNATURE_MEMBER, b'other-sig')])
+        self.assertNotEqual(candidate, published)
+        with self.assertRaises(SystemExit) as context:
+            self.probe(lambda url: (200, published), candidate=candidate)
+        self.assertIn('signed NuGet format/identity cannot be accepted',
+                      str(context.exception))
+
+    def test_signed_package_changing_payload_fails_closed(self):
+        # Even if the signature-bearing shape also tampers a payload
+        # member, the signed-format preflight still refuses the replay —
+        # no path exists that accepts a differing signed container.
         candidate = zip_bytes(CANDIDATE_ENTRIES)
         candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
         entries = self.signed_published_entries(candidate_types)
@@ -164,274 +206,8 @@ class CheckNugetPublishedTest(unittest.TestCase):
                     for name, data in entries]
         with self.assertRaises(SystemExit) as context:
             self.probe(lambda url: (200, zip_bytes(tampered)), candidate=candidate)
-        # The signature member is still the only extra member, so the
-        # signed branch reports the non-signature shared-member
-        # difference; the generic 'members differ' verdict only applies
-        # to packages without the signature part.
-        self.assertIn('without exactly the required', str(context.exception))
-
-    def test_signed_package_with_non_signature_content_type_change_fails_closed(self):
-        # The content-type map may only gain the signature declaration;
-        # any other addition/change is fail-closed.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        unrelated = [(name,
-                      data.replace(
-                          b'PartName="/.signature.p7s"', b'PartName="/unrelated.xml"')
-                      if name == '[Content_Types].xml' else data)
-                     for name, data in entries]
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(unrelated)), candidate=candidate)
-        self.assertIn('not exactly one signature content-type declaration', str(context.exception))
-
-    def test_signature_override_declared_before_existing_overrides_is_accepted(self):
-        # Deterministic ordering-independent POSITIVE case: the signature
-        # Override declaration appearing BEFORE the pre-existing Override
-        # elements in [Content_Types].xml is the same structural change
-        # as the appended one — the acceptance rule must not depend on
-        # ZIP/XML declaration order.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        reordered = candidate_types.replace(
-            b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n',
-            b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
-            b'  <Override PartName="/.signature.p7s" '
-            b'ContentType="application/pkcs7-signature-placeholder" />\n')
-        assert reordered != candidate_types
-        entries = [(name, reordered if name == '[Content_Types].xml' else data)
-                   for name, data in CANDIDATE_ENTRIES]
-        published = zip_bytes(entries + [(module.SIGNATURE_MEMBER, b'signature-blob')])
-        verdict = self.probe(lambda url: (200, published), candidate=candidate)
-        self.assertEqual(verdict, 'identical')
-
-    def test_forged_override_alongside_signature_in_any_order_fails_closed(self):
-        # A forged unrelated Override appended AFTER the genuine
-        # signature Override: two new Override declarations must fail
-        # closed regardless of declaration order (the pre-ordering
-        # positive case above is the inverse).
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        forged_after = candidate_types.replace(
-            b'</Types>',
-            b'  <Override PartName="/.signature.p7s" '
-            b'ContentType="application/pkcs7-signature-placeholder" />\n'
-            b'  <Override PartName="/forged.xml" ContentType="application/xml" />\n'
-            b'</Types>\n')
-        assert forged_after != candidate_types
-        entries = [(name, forged_after if name == '[Content_Types].xml' else data)
-                   for name, data in CANDIDATE_ENTRIES]
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(entries + [(module.SIGNATURE_MEMBER, b'signature-blob')])), candidate=candidate)
-        self.assertIn('not exactly one signature content-type declaration', str(context.exception))
-
-    def test_signature_default_and_override_added_together_fail_closed(self):
-        # BOTH tables gain a signature-looking declaration at once
-        # (Default Extension="p7s" AND Override /.signature.p7s): the
-        # exactly-one-table rule must reject this regardless of the fact
-        # that each declaration individually looks like the genuine
-        # signature declaration.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        both = candidate_types.replace(
-            b'</Types>',
-            b'  <Default Extension="p7s" '
-            b'ContentType="application/pkcs7-signature-placeholder" />\n'
-            b'  <Override PartName="/.signature.p7s" '
-            b'ContentType="application/pkcs7-signature-placeholder" />\n'
-            b'</Types>\n')
-        assert both != candidate_types
-        entries = [(name, both if name == '[Content_Types].xml' else data)
-                   for name, data in CANDIDATE_ENTRIES]
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(entries + [(module.SIGNATURE_MEMBER, b'signature-blob')])), candidate=candidate)
-        self.assertIn('not exactly one signature content-type declaration', str(context.exception))
-
-    def test_bare_signature_member_without_content_types_change_fails_closed(self):
-        # Regression: a bare .signature.p7s member with an UNCHANGED
-        # [Content_Types].xml must fail closed even though every payload
-        # byte is identical — real repository signing always declares
-        # the signature part in the OPC map, so this shape is not
-        # produced by genuine signing.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        published = zip_bytes(CANDIDATE_ENTRIES + [(module.SIGNATURE_MEMBER, b'signature-blob')])
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, published), candidate=candidate)
-        self.assertIn('without exactly the required', str(context.exception))
-
-    def test_signed_package_with_map_edited_without_signature_declaration_fails_closed(self):
-        # The map WAS changed next to the signature part, but the change
-        # is NOT the signature declaration (here: an unrelated removal):
-        # fail closed — distinct from the bare-signature case above.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        edited = [(name,
-                   data.replace(
-                       b'<Default Extension="dll" ContentType="application/octet-stream" />\n',
-                       b'') if name == '[Content_Types].xml' else data)
-                  for name, data in CANDIDATE_ENTRIES]
-        assert edited != CANDIDATE_ENTRIES
-        entries = edited + [(module.SIGNATURE_MEMBER, b'signature-blob')]
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(entries)), candidate=candidate)
-        self.assertIn('not exactly one signature content-type declaration', str(context.exception))
-
-    def test_signed_package_with_changed_root_attribute_fails_closed(self):
-        # A new root attribute on the published [Content_Types].xml next
-        # to the signature declaration is an unexplained change: real
-        # signing never needs to add root attributes — fail closed even
-        # though the declaration diff itself would be fine.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        rooted = [(name,
-                   data.replace(
-                       b'<Types xmlns=',
-                       b'<Types evil:stamp="1" xmlns:evil="http://example.invalid" xmlns=')
-                   if name == '[Content_Types].xml' else data)
-                  for name, data in entries]
-        assert rooted != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(rooted)), candidate=candidate)
-        self.assertIn('root attributes changed', str(context.exception))
-
-    def test_signed_package_with_nested_or_text_content_fails_closed(self):
-        # Nested child elements inside a declaration and non-whitespace
-        # text are data, not formatting: both must fail closed.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-
-        nested = [(name,
-                   data.replace(
-                       b'ContentType="application/pkcs7-signature-placeholder" />',
-                       b'ContentType="application/pkcs7-signature-placeholder">'
-                       b'<inner x="1" /></Override>')
-                   if name == '[Content_Types].xml' else data)
-                  for name, data in entries]
-        assert nested != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(nested)), candidate=candidate)
-        self.assertIn('nested child element', str(context.exception))
-
-        texty = [(name,
-                  data.replace(
-                      b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
-                      b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">smuggled')
-                  if name == '[Content_Types].xml' else data)
-                 for name, data in entries]
-        assert texty != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(texty)), candidate=candidate)
-        self.assertIn('non-whitespace text', str(context.exception))
-
-    def test_content_types_with_foreign_namespace_child_fails_closed(self):
-        # Children are matched by FULL QName: a foreign-namespace element
-        # mimicking an Override (e.g. `<evil:Override …>`) is not an OPC
-        # declaration and must fail closed, not be accepted as the
-        # signature declaration.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        foreign = [(name,
-                    data.replace(
-                        b'<Override PartName="/.signature.p7s"',
-                        b'<evil:Override PartName="/.signature.p7s" xmlns:evil="http://example.invalid"')
-                    if name == '[Content_Types].xml' else data)
-                    for name, data in entries]
-        assert foreign != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(foreign)), candidate=candidate)
-        self.assertIn('unexpected [Content_Types].xml child element', str(context.exception))
-
-    def test_content_types_with_extra_attribute_fails_closed(self):
-        # Every OPC declaration must carry EXACTLY its unqualified OPC
-        # attribute set; an extra attribute must fail closed rather than
-        # widen the map unnoticed.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        extra_attr = [(name,
-                       data.replace(
-                           b'PartName="/.signature.p7s"',
-                           b'PartName="/.signature.p7s" evil:flag="1" xmlns:evil="http://example.invalid"')
-                       if name == '[Content_Types].xml' else data)
-                      for name, data in entries]
-        assert extra_attr != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(extra_attr)), candidate=candidate)
-        self.assertIn('unexpected attributes', str(context.exception))
-
-    def test_content_types_with_non_opc_root_fails_closed(self):
-        # The OPC content-type map must have exactly the `Types` root in
-        # the OPC content-types namespace; anything else is fail-closed.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        wrong_root = [(name,
-                       data.replace(
-                           b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
-                           b'<Types xmlns="http://example.invalid/ct">')
-                       if name == '[Content_Types].xml' else data)
-                      for name, data in entries]
-        assert wrong_root != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(wrong_root)), candidate=candidate)
-        self.assertIn('non-OPC [Content_Types].xml root', str(context.exception))
-
-    def test_signed_package_with_forged_declaration_on_other_table_fails_closed(self):
-        # A genuine signature Default next to a forged unrelated
-        # Override (or vice versa) is an unexplained change: the table
-        # NOT carrying the signature declaration must gain nothing.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        forged = [(name,
-                   data.replace(
-                       b'</Types>',
-                       b'  <Override PartName="/unrelated.xml" ContentType="application/xml" />\n'
-                       b'</Types>')
-                   if name == '[Content_Types].xml' else data)
-                  for name, data in entries]
-        assert forged != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(forged)), candidate=candidate)
-        self.assertIn('not exactly one signature content-type declaration', str(context.exception))
-
-    def test_signed_package_with_correct_override_and_forged_default_fails_closed(self):
-        # Regression for the sibling-table truth table: a CORRECT
-        # signature Override (the realistic NuGet.org shape) next to a
-        # FORGED unrelated Default on the OTHER table (here a fresh
-        # 'p7s' Default extension — a second signature declaration
-        # smuggled through the sibling table) is an unexplained change
-        # and must fail closed, never be accepted as identity-equal.
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        forged = [(name,
-                   data.replace(
-                       b'</Types>',
-                       b'  <Default Extension="p7s" ContentType="application/pkcs7-signature-placeholder" />\n'
-                       b'</Types>')
-                   if name == '[Content_Types].xml' else data)
-                  for name, data in entries]
-        assert forged != entries
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, zip_bytes(forged)), candidate=candidate)
-        self.assertIn('not exactly one signature content-type declaration', str(context.exception))
-
-    def test_signed_published_package_with_changed_member_fails_closed(self):
-        candidate = zip_bytes(CANDIDATE_ENTRIES)
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        entries = self.signed_published_entries(candidate_types)
-        tampered = [(name, data + b'X') if name == 'Ktav.nuspec' else (name, data)
-                    for name, data in entries]
-        published = zip_bytes(tampered)
-        with self.assertRaises(SystemExit) as context:
-            self.probe(lambda url: (200, published), candidate=candidate)
-        # Signed shape (only the signature member extra) with a tampered
-        # payload member: the signed-branch pre-check fires, not the
-        # generic member-difference verdict.
-        self.assertIn('without exactly the required', str(context.exception))
+        self.assertIn('signed NuGet format/identity cannot be accepted',
+                      str(context.exception))
 
     def test_extra_unexpected_member_fails_closed(self):
         candidate = zip_bytes(CANDIDATE_ENTRIES)
@@ -554,10 +330,10 @@ class CheckNugetPublishedTest(unittest.TestCase):
             module.fetch = original_fetch
         self.assertEqual(seen_codes, [0])
 
-        # ...and 0 for identical (repository-signed) published package.
-        candidate_types = dict(CANDIDATE_ENTRIES)['[Content_Types].xml']
-        published = zip_bytes(self.signed_published_entries(candidate_types))
-        module.fetch = lambda url: (200, published)
+        # ...and 0 for byte-identical (unsigned) published package. The
+        # synthetic signed positive case is deliberately absent: no
+        # accepted signed format exists until a real pair is reviewed.
+        module.fetch = lambda url: (200, CANDIDATE)
         try:
             with tempfile.TemporaryDirectory() as directory:
                 candidate = zip_bytes(CANDIDATE_ENTRIES)
