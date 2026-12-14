@@ -69,7 +69,7 @@ internal static class PureInsertLayout
             {
                 string text = s.Value;
                 if (text.IndexOf('\n') >= 0 || text.IndexOf('\r') >= 0) return true;
-                string encoded = PureEditSplice.EncodeInline(text, false);
+                string encoded = PureEditSplice.EncodeInline(text, PureRender.NeedsRawMarker(text));
                 byte[] bytes = Encoding.UTF8.GetBytes(encoded);
                 int escapes = 0;
                 for (int i = 0; i < bytes.Length; i++)

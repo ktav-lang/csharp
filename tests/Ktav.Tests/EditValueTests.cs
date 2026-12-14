@@ -17,6 +17,17 @@ namespace Ktav.Tests;
 [TestFixture]
 public class EditValueTests
 {
+    [Test]
+    public void SharedEscapeThresholds()
+    {
+        string file = System.IO.Path.Combine(TestPaths.Spec09, "..", "regressions", "layout_wire.json");
+        using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllBytes(file));
+        var rows = doc.RootElement.GetProperty("layout");
+        Assert.That(rows.GetArrayLength(), Is.EqualTo(14));
+        foreach (var row in rows.EnumerateArray())
+            Check(row[0].GetString()!, new[] { "cfg", "k" }, S(row[1].GetString()!), row[2].GetString()!);
+    }
+
     private static KtavValue S(string s) => new KtavString(s);
 
     private static KtavValue ParsePure(string src) => Ktav.Loads(src, KtavBackend.Pure);

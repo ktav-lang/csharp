@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-REV = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
+REV = '125daa50887cd38426ab504c6886588b5a9a1bc5'
 TARGETS = {'x86_64-pc-windows-gnullvm': 'ktav_cabi-windows-amd64.dll', 'aarch64-pc-windows-gnullvm': 'ktav_cabi-windows-arm64.dll'}
 
 

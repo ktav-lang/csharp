@@ -95,7 +95,7 @@ jobs:
               raise SystemExit('unexpected changes to protected candidate source: ' + repr(sorted(changed)))
           import tomllib
           core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
-          rev = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
+          rev = '125daa50887cd38426ab504c6886588b5a9a1bc5'
           if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev:
               raise SystemExit('candidate core is not the pinned 0.9 git core (ABI 2)')
           record = {name: {'baseline_sha256': baseline[name], 'compiled_sha256': hashlib.sha256(Path(name).read_bytes()).hexdigest()} for name in overlay}
@@ -127,7 +127,7 @@ jobs:
           import sys
           import tomllib
           from pathlib import Path
-          rev = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
+          rev = '125daa50887cd38426ab504c6886588b5a9a1bc5'
           core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
           if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev:
               raise SystemExit('candidate core is not the pinned 0.9 git core (ABI 2)')

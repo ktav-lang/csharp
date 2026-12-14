@@ -63,7 +63,9 @@ internal static class PureEditLayout
         var (lineLo, lineHi) = PureEdit.LineBounds(source, from);
         int oldWidth = PureEdit.CountScalars(source, lineLo, lineHi);
         int limit = Math.Max(oldWidth, 100);
-        bool force = RequiresBlock(replacement, 0);
+        bool rawPair = slot.Kind == PureEdit.SlotKind.Pair && slot.A + 1 < source.Length
+            && source[slot.A + 1] == (byte)':';
+        bool force = RequiresBlock(replacement, 0, rawPair);
         var (candLo, candHi) = PureEdit.LineBounds(candidate, from);
         if (!force && PureEdit.CountScalars(candidate, candLo, candHi) <= limit)
             return candidate;
@@ -158,7 +160,7 @@ internal static class PureEditLayout
 
     /// <summary>Does the replacement mandate a block form anywhere?
     /// Multiline strings always; >= 4 escapes with >= 25% overhead per line.</summary>
-    private static bool RequiresBlock(KtavValue value, int depth)
+    private static bool RequiresBlock(KtavValue value, int depth, bool rawPair = false)
     {
         if (depth > PureInline.MaxInlineDepth)
             throw KtavException.EditUnsupported("replacement nesting exceeds inline depth limit (128)");
@@ -168,7 +170,7 @@ internal static class PureEditLayout
             {
                 string str = s.Value;
                 if (str.IndexOf('\n') >= 0 || str.IndexOf('\r') >= 0) return true;
-                var encoded = PureEditSplice.EncodeInline(str, forceString: false);
+                var encoded = PureEditSplice.EncodeInline(str, !rawPair && PureRender.NeedsRawMarker(str));
                 var eb = Encoding.UTF8.GetBytes(encoded);
                 int escapes = 0;
                 for (int i = 0; i < eb.Length; i++)
@@ -236,6 +238,7 @@ internal static class PureEditLayout
             bool raw = false;
             if (isObject)
             {
+                if (phi - plo >= 2 && body[plo] == '#' && body[plo + 1] == '#') return null;
                 if (!PureKey.FindUnescapedColon(body, plo, phi, out int colon))
                     throw KtavException.EditUnsupported("inline pair has no separator");
                 raw = colon + 1 < phi && body[colon + 1] == (byte)':';
