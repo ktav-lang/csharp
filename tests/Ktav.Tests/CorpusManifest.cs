@@ -24,7 +24,7 @@ internal sealed class CorpusManifest
         };
 
     /// <summary>Spec 0.9 pinned counts (165 invalid include the 75 new
-    /// diagnostics09 fixtures: 30 EOF + 42 malformed UTF-8).</summary>
+    /// diagnostics09 fixtures: 30 EOF + 3 escape + 42 malformed UTF-8).</summary>
     internal static readonly IReadOnlyDictionary<string, int> PinnedCounts09 =
         new Dictionary<string, int>
         {

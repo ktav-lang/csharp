@@ -120,7 +120,13 @@ internal static class PureInline
                         string? err = ScanEscapeForScanner(b, lo, hi, i, out int escLen);
                         if (err != null)
                         {
-                            BadEscape = PureError.BadEscapeSequence(_line, err, _spanS, _spanE);
+                            int escapeEnd = i + 1;
+                            if (escapeEnd < hi)
+                            {
+                                escapeEnd += b[escapeEnd] == 'u' ? Math.Min(5, hi - escapeEnd) : 1;
+                                while (escapeEnd < hi && (b[escapeEnd] & 0xc0) == 0x80) escapeEnd++;
+                            }
+                            BadEscape = PureError.BadEscapeSequence(_line, err, i, escapeEnd);
                             stop = StopBadEscape;
                             break;
                         }

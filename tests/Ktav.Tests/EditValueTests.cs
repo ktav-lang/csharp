@@ -566,31 +566,18 @@ public class EditValueTests
     }
 
     [Test]
-    public void ReversedObjectReplacementIsByteIdenticalNoop()
+    public void ReorderedKeysAreEdits()
     {
-        // Dedicated helper: the tree oracle below is order-sensitive (the
-        // CONTRACT is not), so the no-op is asserted byte-for-byte instead.
-        void CheckNoop(string source, IReadOnlyList<string> path, KtavValue replacement)
-        {
-            var textual = Textual(path);
-            Assert.That(Ktav.EditValue(source, textual, replacement, KtavBackend.Pure),
-                Is.EqualTo(source), "no-op (pure, textual)");
-            Assert.That(Ktav.EditValueSegments(source, path, replacement, KtavBackend.Pure),
-                Is.EqualTo(source), "no-op (pure, segments)");
-            if (TestPaths.CabiBuilt())
-            {
-                Assert.That(Ktav.EditValue(source, textual, replacement, KtavBackend.Native),
-                    Is.EqualTo(source), "no-op (native, textual)");
-                Assert.That(Ktav.EditValueSegments(source, path, replacement, KtavBackend.Native),
-                    Is.EqualTo(source), "no-op (native, segments)");
-            }
-        }
-
-        var reversed = ((KtavObject)ParsePure("a: {y: 2, x: 1}")).TryGet("a")!;
-        CheckNoop("a: {x: 1, y: 2}\n", new[] { "a" }, reversed);
-        // Nested: the order-insensitive equality recurses.
-        var reversedNested = ((KtavObject)ParsePure("a: {n: {q: 2, p: 1}, z: 0}")).TryGet("a")!;
-        CheckNoop("a: {z: 0, n: {p: 1, q: 2}}\n", new[] { "a" }, reversedNested);
+        string file = System.IO.Path.Combine(TestPaths.Spec09, "..", "regressions", "edit.json");
+        using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllBytes(file));
+        var rows = doc.RootElement.GetProperty("order");
+        Assert.That(rows.GetArrayLength(), Is.EqualTo(2));
+        var reversed = ((KtavObject)ParsePure("cfg: {b: 2, a: 1}")).TryGet("cfg")!;
+        foreach (var row in rows.EnumerateArray())
+            Check(row[0].GetString()!, row[1].GetString()!.Split('.'), reversed, row[2].GetString()!);
+        var nested = ((KtavObject)ParsePure("a: {n: {q: 2, p: 1}, z: 0}")).TryGet("a")!;
+        Check("a: {z: 0, n: {p: 1, q: 2}}\n", new[] { "a" }, nested, "a: {n: {q: 2, p: 1}, z: 0}\n");
+        Check("a: {n: {p: 1, q: 2}, z: 0}\n", new[] { "a" }, nested, "a: {n: {q: 2, p: 1}, z: 0}\n");
     }
 
     /// <summary>

@@ -324,7 +324,7 @@ internal static class PureEditLayout
             string decoded;
             try
             {
-                decoded = PureKey.ProcessEscapes(part, VLo(part), part.Length, 1, 0, 0);
+                decoded = PureKey.ProcessEscapes(part, Encoding.UTF8.GetByteCount(prefix), part.Length, 1, 0, 0);
             }
             catch (PureError)
             {
@@ -385,9 +385,8 @@ internal static class PureEditLayout
             outBuf.Append(PureEdit.Txt(part, 0, colon + 1));
             if (desiredRaw) outBuf.Append(':');
             // ws between the marker and the body in the ORIGINAL segment
-            string ws = raw
-                ? prefix.Substring(colon + 2)
-                : prefix.Substring(colon + 1);
+            int wsStart = colon + (raw ? 2 : 1);
+            string ws = PureEdit.Txt(part, wsStart, Encoding.UTF8.GetByteCount(prefix));
             if (ws.Length == 0) outBuf.Append(' ');
             else outBuf.Append(ws);
         }
@@ -399,7 +398,6 @@ internal static class PureEditLayout
         return outBuf.ToString();
     }
 
-    private static int VLo(byte[] part) => PureUtf8.TrimStart(part, 0, part.Length);
 
     private static int FindColon(byte[] part) =>
         PureKey.FindUnescapedColon(part, 0, part.Length, out int c) ? c : -1;

@@ -15,7 +15,7 @@ namespace Ktav.Tests;
 /// Reuses the 0.8 runner cores against the 0.9 corpus and adds the
 /// diagnostics-0.9 contract:
 /// <list type="bullet">
-/// <item>75 new invalid diagnostics (30 EOF + 42 malformed UTF-8) ship
+/// <item>75 new invalid diagnostics (30 EOF + 3 escape + 42 malformed UTF-8) ship
 /// <c>expected_location</c> metadata: <c>line</c>/<c>start</c> plus exactly
 /// one of <c>end</c>/<c>minimum_end</c> — validated, never ignored.</item>
 /// <item>Every invalid fixture is replayed through BOTH entry points
@@ -60,7 +60,7 @@ public class Spec09Conformance
             if (doc.RootElement.TryGetProperty("expected_location", out _))
                 withLocation++;
         }
-        Assert.That(withLocation, Is.EqualTo(72),
+        Assert.That(withLocation, Is.EqualTo(75),
             "the 0.9 diagnostics contract is 30 EOF + 3 escape + 42 malformed-UTF-8 fixtures with expected_location");
     }
 
