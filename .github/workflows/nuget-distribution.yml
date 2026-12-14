@@ -64,6 +64,7 @@ jobs:
         run: |
           python3 -I -m unittest discover -s ci -p test_native_nupkg.py -v
           python3 -I -m unittest discover -s ci -p test_prepare_nuget_source.py -v
+          python3 -I -m unittest discover -s ci -p test_check_nuget_published.py -v
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -116,3 +117,14 @@ jobs:
             ${{ runner.temp }}/nuget-notice-verification.json
             src/Ktav/obj/project.assets.json
           if-no-files-found: warn
+      # Distinct small identity artifact: the packer's own verification
+      # JSON (written by scripts/check_native_nupkg.py in the step
+      # above, so the file exists unconditionally when this runs) with
+      # the packer-computed package_sha256, package name, schema_version
+      # and source_ref. Consumers download it and fail closed unless
+      # their downloaded archive is exactly this verified package.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package-identity
+          path: ${{ runner.temp }}/nuget-notice-verification.json
+          if-no-files-found: error
