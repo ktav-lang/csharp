@@ -78,9 +78,13 @@ public class Portable09Tests
                 Assert.That(error.Span?.End, Is.EqualTo(long.Parse(want)));
                 break;
             case "writer":
-                var writer = Assert.Throws<KtavException>(() => Ktav.Dumps(arg, Pure))!;
-                Assert.That(writer.Reason, Is.EqualTo(path));
-                Assert.That(writer.Path, Is.EqualTo(keys));
+                foreach (var write in new Func<KtavValue, KtavBackend, string>[]
+                         { Ktav.Dumps, Ktav.DumpsForceStrings, Ktav.EmitCanonical })
+                {
+                    var writer = Assert.Throws<KtavException>(() => write(arg, Pure))!;
+                    Assert.That(writer.Reason, Is.EqualTo(path));
+                    Assert.That(writer.Path, Is.EqualTo(keys));
+                }
                 break;
             case "format":
                 Assert.That(Ktav.Format(src, Pure), Is.EqualTo(want));
