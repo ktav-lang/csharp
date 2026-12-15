@@ -80,7 +80,7 @@ internal static class PureInsert
         if (!inlineContainer && parent.Table.Entries.Count == 0 && parent.Slot.HasValue && parent.Slot.Value.Kind == PureEdit.SlotKind.Block)
             insertionIndent = PureEdit.LineIndent(src, parent.Slot.Value.A) + "    ";
         string eolForRender = PureEdit.DetectEol(src, parent.Slot?.End ?? src.Length);
-        string entryText = PureInsertRender.RenderPair(key, value, new PureInsertRender.Context(inlineContainer, insertionIndent ?? "", eolForRender, parent == root));
+        string entryText = PureInsertRender.RenderPair(key, value, new PureInsertRender.Context(inlineContainer, insertionIndent ?? "", eolForRender, parent == root && src.Length == 0));
         byte[] output;
         int spliceFrom = 0, spliceTo = 0, spliceInserted = 0;
         bool adjustInline = false;
@@ -125,9 +125,6 @@ internal static class PureInsert
                 string eol = PureEdit.DetectEol(src, insertAt);
                 bool hasContent = insertAt > 0;
                 bool hasFinalEol = src.Length > 0 && (src[src.Length - 1] == (byte)'\n' || src[src.Length - 1] == (byte)'\r');
-                if (!hasContent && entryText.StartsWith("﻿", StringComparison.Ordinal)
-                    && entryText.StartsWith(key + ":", StringComparison.Ordinal))
-                    entryText = "\"" + key + "\"" + entryText.Substring(key.Length);
                 string addition = !hasContent ? entryText
                     : hasFinalEol ? entryText + eol
                     : eol + entryText;

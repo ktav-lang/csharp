@@ -187,6 +187,9 @@ internal static class PureInline
                     if (!gatedOpen)
                     {
                         valueStart = false; // mid-scalar / raw-mode opener: literal
+                        prev = by;
+                        i++;
+                        continue;
                     }
                     else if (_openerJump)
                     {

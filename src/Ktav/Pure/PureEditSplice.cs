@@ -545,36 +545,41 @@ internal static class PureEditSplice
     private static string Reindent(string doc, string indent, string eol)
     {
         var outBuf = new StringBuilder(doc.Length);
-        bool inVerbatim = false;
+        var containers = new System.Collections.Generic.Stack<char>();
+        string? closer = null;
         bool first = true;
         int start = 0;
         while (start <= doc.Length)
         {
             int nl = doc.IndexOf('\n', start);
             string line = nl < 0 ? doc.Substring(start) : doc.Substring(start, nl - start);
-            if (!inVerbatim || TrimSpTab(line) == "))")
+            string token = TrimSpTab(line);
+            bool data = closer == "))" && token != closer;
+            if (closer != null)
             {
-                if (line.StartsWith("    ", StringComparison.Ordinal)) line = line.Substring(4);
+                if (token == closer) closer = null;
             }
-            bool verbatimOpen = false;
-            if (!inVerbatim && line.EndsWith("((", StringComparison.Ordinal))
+            else
             {
-                byte[] bytes = PureUtf8.StrictUtf8.GetBytes(line);
-                verbatimOpen = TrimSpTab(line) == "((" ||
-                    (PureKey.FindUnescapedColon(bytes, 0, bytes.Length, out int colon) &&
-                     PureUtf8.TrimStart(bytes, colon + 1, bytes.Length) == bytes.Length - 2);
+                if (containers.Count > 0 && containers.Peek() == '{')
+                {
+                    byte[] bytes = PureUtf8.StrictUtf8.GetBytes(token);
+                    if (PureKey.FindUnescapedColon(bytes, 0, bytes.Length, out int colon))
+                        token = PureEdit.Txt(bytes, PureUtf8.TrimStart(bytes, colon + 1, bytes.Length), bytes.Length);
+                }
+                if (token == "((" || token == "(") closer = token == "((" ? "))" : ")";
+                else if (token == "{" || token == "[") containers.Push(token[0]);
+                else if (token == "}" || token == "]") containers.Pop();
             }
-            bool verbatimClose = TrimSpTab(line) == "))";
+            if (!data && line.StartsWith("    ", StringComparison.Ordinal)) line = line.Substring(4);
             if (!first)
             {
                 outBuf.Append(eol);
-                bool skipPrefix = (inVerbatim && !verbatimClose) || line.Length == 0;
+                bool skipPrefix = data || line.Length == 0;
                 if (!skipPrefix) outBuf.Append(indent);
             }
             first = false;
             outBuf.Append(line);
-            if (verbatimOpen) inVerbatim = true;
-            else if (verbatimClose) inVerbatim = false;
             if (nl < 0) break;
             start = nl + 1;
         }
