@@ -71,7 +71,8 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "ktav"
 version = "0.9.0"
-source = "git+https://github.com/ktav-lang/rust?rev=125daa50887cd38426ab504c6886588b5a9a1bc5#125daa50887cd38426ab504c6886588b5a9a1bc5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ed1219a040fa93ca1071085fd6660c94912fa911de7125ae01e2a1ca8f51257"
 dependencies = [
  "bumpalo",
  "compact_str",

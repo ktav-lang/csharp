@@ -162,17 +162,17 @@ jobs:
           core = [package for package in packages if package['name'] == 'ktav']
           if len(core) != 1:
               raise SystemExit('expected exactly one ktav core')
-          rev = '125daa50887cd38426ab504c6886588b5a9a1bc5'
+          CORE_SHA256 = '5ed1219a040fa93ca1071085fd6660c94912fa911de7125ae01e2a1ca8f51257'
           expected = {
               'version': '0.9.0',
-              'source': 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev,
+              'source': 'registry+https://github.com/rust-lang/crates.io-index',
           }
           for field, value in expected.items():
               if core[0].get(field) != value:
                   raise SystemExit(f'ktav {field} mismatch: {core[0].get(field)!r}')
-          if core[0].get('checksum') is not None:
-              raise SystemExit('git-pinned core must not carry a registry checksum')
-          print('pinned ktav 0.9.0 core provenance verified (git rev, C ABI 2)')
+          if core[0].get('checksum') != CORE_SHA256:
+              raise SystemExit('ktav checksum mismatch')
+          print('pinned ktav 0.9.0 core provenance verified (crates.io, C ABI 2)')
           PY
 
       - uses: taiki-e/install-action@v2

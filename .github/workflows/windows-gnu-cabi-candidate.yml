@@ -95,9 +95,9 @@ jobs:
               raise SystemExit('unexpected changes to protected candidate source: ' + repr(sorted(changed)))
           import tomllib
           core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
-          rev = '125daa50887cd38426ab504c6886588b5a9a1bc5'
-          if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev:
-              raise SystemExit('candidate core is not the pinned 0.9 git core (ABI 2)')
+          CORE_SHA256 = '5ed1219a040fa93ca1071085fd6660c94912fa911de7125ae01e2a1ca8f51257'
+          if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') != CORE_SHA256 or core[0].get('source') != 'registry+https://github.com/rust-lang/crates.io-index':
+              raise SystemExit('candidate core is not the pinned 0.9 crate (ABI 2)')
           record = {name: {'baseline_sha256': baseline[name], 'compiled_sha256': hashlib.sha256(Path(name).read_bytes()).hexdigest()} for name in overlay}
           (Path(os.environ['RUNNER_TEMP']) / 'cabi-gnullvm-source-overlay.json').write_text(json.dumps(record, sort_keys=True, indent=2) + '\n', encoding='utf-8')
       - uses: actions/setup-python@v5
@@ -127,10 +127,10 @@ jobs:
           import sys
           import tomllib
           from pathlib import Path
-          rev = '125daa50887cd38426ab504c6886588b5a9a1bc5'
+          CORE_SHA256 = '5ed1219a040fa93ca1071085fd6660c94912fa911de7125ae01e2a1ca8f51257'
           core = [item for item in tomllib.loads(Path('Cargo.lock').read_text())['package'] if item['name'] == 'ktav']
-          if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + rev + '#' + rev:
-              raise SystemExit('candidate core is not the pinned 0.9 git core (ABI 2)')
+          if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') != CORE_SHA256 or core[0].get('source') != 'registry+https://github.com/rust-lang/crates.io-index':
+              raise SystemExit('candidate core is not the pinned 0.9 crate (ABI 2)')
           evidence = Path(os.environ['RUNNER_TEMP']) / 'cabi-gnullvm-evidence'
           subprocess.run([sys.executable, 'scripts/prepare_cabi_notices.py', str(evidence)], check=True)
           for name in ['LICENSE-MIT', 'LICENSE-APACHE']:
