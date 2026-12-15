@@ -148,7 +148,7 @@ immediately inside a bracket is dropped, which makes formatting a fixed
 point: `Format(Format(x)) == Format(x)`. For a document with no comments
 and no blank lines, the output equals `EmitCanonical(Loads(src))`.
 
-> **0.9.0 release candidate (unpublished):** These editing APIs and updated diagnostics ship in 0.9.0. Native backends require the pinned 0.9 core (125daa50887cd38426ab504c6886588b5a9a1bc5, C ABI 2 for C-FFI); pure backends remain standalone.
+> **0.9.0 release candidate (unpublished):** These editing APIs and updated diagnostics ship in 0.9.0. Native backends require the pinned 0.9 core (ktav 0.9.0, crates.io, C ABI 2 for C-FFI); pure backends remain standalone.
 
 ## Editing source text
 
