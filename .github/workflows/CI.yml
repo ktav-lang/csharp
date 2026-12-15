@@ -210,7 +210,10 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - run: python -I ci/portable09.py "${{ runner.temp }}/portable09.json"
       - name: dotnet test (pure backend, no native build)
+        env:
+          KTAV_PORTABLE: ${{ runner.temp }}/portable09.json
         run: dotnet test tests/Ktav.Tests/Ktav.Tests.csproj -c Release --filter "Category!=NativeOnly" --logger "console;verbosity=normal"
 
   # Empty-ABI marshaling regression: a DEBUG ktav-cabi has Rust's
