@@ -49,7 +49,7 @@ def stage(evidence, output, target, source_ref):
     asset = output / TARGETS[target]
     shutil.copyfile(binary, asset)
     shutil.copyfile(evidence / 'NOTICE.json', output / (asset.name + '.NOTICE.json'))
-    manifest = {**report, 'binary': asset.name, 'source_ref': source_ref, 'tooling_ref': source['tooling_ref'], 'target': target, 'sdk_archive_sha256': source['sdk_archive_sha256'], 'coverage': 'GNU native distribution role from the exact candidate source with the pinned git core (ABI 2); original metadata hook only. Complete runtime and compiler grant texts remain embedded and in the adjacent NOTICE.json. No historical asset repair.'}
+    manifest = {**report, 'binary': asset.name, 'source_ref': source_ref, 'tooling_ref': source['tooling_ref'], 'target': target, 'sdk_archive_sha256': source['sdk_archive_sha256'], 'coverage': 'GNU native distribution role from the exact candidate source with ktav 0.9.0 from crates.io (ABI 2); original metadata hook only. Complete runtime and compiler grant texts remain embedded and in the adjacent NOTICE.json. No historical asset repair.'}
     (output / (asset.name + '.NOTICE.manifest.json')).write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
     if asset.read_bytes() != binary.read_bytes():
         raise ValueError('staged release DLL differs')
