@@ -63,7 +63,9 @@ internal static class PureEditLayout
         var (lineLo, lineHi) = PureEdit.LineBounds(source, from);
         int oldWidth = PureEdit.CountScalars(source, lineLo, lineHi);
         int limit = Math.Max(oldWidth, 100);
-        bool force = RequiresBlock(replacement, 0);
+        bool rawPair = slot.Kind == PureEdit.SlotKind.Pair && slot.A + 1 < source.Length
+            && source[slot.A + 1] == (byte)':';
+        bool force = RequiresBlock(replacement, 0, rawPair);
         var (candLo, candHi) = PureEdit.LineBounds(candidate, from);
         if (!force && PureEdit.CountScalars(candidate, candLo, candHi) <= limit)
             return candidate;
@@ -126,9 +128,10 @@ internal static class PureEditLayout
             }
             else throw KtavException.EditNotFound();
 
-            if (node.Slot.HasValue)
+            if ((node.Slot ?? node.Physical) is { } owner)
             {
-                var (s, e) = SlotBody(node.Slot.Value);
+                var (s, e) = SlotBody(owner);
+                if (pos < s || pos > e) continue;
                 if ((node.IsObject || node.IsArray) && s >= 0 && e <= source.Length && s <= e &&
                     IsCompound(source, s, e) && !HasEol(source, s, e))
                     return (s, e);
@@ -158,7 +161,7 @@ internal static class PureEditLayout
 
     /// <summary>Does the replacement mandate a block form anywhere?
     /// Multiline strings always; >= 4 escapes with >= 25% overhead per line.</summary>
-    private static bool RequiresBlock(KtavValue value, int depth)
+    private static bool RequiresBlock(KtavValue value, int depth, bool rawPair = false)
     {
         if (depth > PureInline.MaxInlineDepth)
             throw KtavException.EditUnsupported("replacement nesting exceeds inline depth limit (128)");
@@ -168,7 +171,7 @@ internal static class PureEditLayout
             {
                 string str = s.Value;
                 if (str.IndexOf('\n') >= 0 || str.IndexOf('\r') >= 0) return true;
-                var encoded = PureEditSplice.EncodeInline(str, forceString: false);
+                var encoded = PureEditSplice.EncodeInline(str, !rawPair && PureRender.NeedsRawMarker(str));
                 var eb = Encoding.UTF8.GetBytes(encoded);
                 int escapes = 0;
                 for (int i = 0; i < eb.Length; i++)
@@ -236,6 +239,7 @@ internal static class PureEditLayout
             bool raw = false;
             if (isObject)
             {
+                if (phi - plo >= 2 && body[plo] == '#' && body[plo + 1] == '#') return null;
                 if (!PureKey.FindUnescapedColon(body, plo, phi, out int colon))
                     throw KtavException.EditUnsupported("inline pair has no separator");
                 raw = colon + 1 < phi && body[colon + 1] == (byte)':';
@@ -261,6 +265,7 @@ internal static class PureEditLayout
                 var local = (Math.Max(changed.Item1 - valueOffset, 0),
                              Math.Max(changed.Item2 - valueOffset, 0));
                 outBuf.Append(prefixStr);
+                if (prefixStr.EndsWith(":", StringComparison.Ordinal)) outBuf.Append(' ');
                 var child = Expand(Slice(body, vLo, vHi), childIndent, eol, limit, local, force, depth + 1);
                 if (child == null) return null;
                 outBuf.Append(child);
@@ -321,7 +326,7 @@ internal static class PureEditLayout
             string decoded;
             try
             {
-                decoded = PureKey.ProcessEscapes(part, VLo(part), part.Length, 1, 0, 0);
+                decoded = PureKey.ProcessEscapes(part, Encoding.UTF8.GetByteCount(prefix), part.Length, 1, 0, 0);
             }
             catch (PureError)
             {
@@ -382,9 +387,8 @@ internal static class PureEditLayout
             outBuf.Append(PureEdit.Txt(part, 0, colon + 1));
             if (desiredRaw) outBuf.Append(':');
             // ws between the marker and the body in the ORIGINAL segment
-            string ws = raw
-                ? prefix.Substring(colon + 2)
-                : prefix.Substring(colon + 1);
+            int wsStart = colon + (raw ? 2 : 1);
+            string ws = PureEdit.Txt(part, wsStart, Encoding.UTF8.GetByteCount(prefix));
             if (ws.Length == 0) outBuf.Append(' ');
             else outBuf.Append(ws);
         }
@@ -396,7 +400,6 @@ internal static class PureEditLayout
         return outBuf.ToString();
     }
 
-    private static int VLo(byte[] part) => PureUtf8.TrimStart(part, 0, part.Length);
 
     private static int FindColon(byte[] part) =>
         PureKey.FindUnescapedColon(part, 0, part.Length, out int c) ? c : -1;
@@ -423,8 +426,8 @@ internal static class PureEditLayout
     private static string TrimSpTab(string line)
     {
         int lo = 0, hi = line.Length;
-        while (lo < hi && (line[lo] == ' ' || line[lo] == '\t')) lo++;
-        while (hi > lo && (line[hi - 1] == ' ' || line[hi - 1] == '\t')) hi--;
+        while (lo < hi && char.IsWhiteSpace(line[lo])) lo++;
+        while (hi > lo && char.IsWhiteSpace(line[hi - 1])) hi--;
         return line.Substring(lo, hi - lo);
     }
 

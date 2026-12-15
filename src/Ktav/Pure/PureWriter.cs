@@ -101,7 +101,6 @@ internal static class PureWriter
                 _tasks.RemoveAt(_tasks.Count - 1);
                 switch (t.Code)
                 {
-                    case Task.KPathPush: _path.Add(t.Key!); break;
                     case Task.KPathPop: _path.RemoveAt(_path.Count - 1); break;
                     case Task.KClose:
                         PureRender.PushIndent(Out, t.Indent);
@@ -113,6 +112,8 @@ internal static class PureWriter
                         var e = t.Obj.Entries[t.Index];
                         bool rootFirstKey = t.IsRoot && t.Index == 0;
                         _tasks.Add(new Task(Task.KPairs, t.Obj, t.Index + 1, t.Indent, t.IsRoot));
+                        _path.Add(e.Key);
+                        _tasks.Add(new Task(Task.KPathPop));
                         EmitPair(e.Key, e.Value, t.Indent, rootFirstKey);
                         break;
                     }
@@ -153,18 +154,14 @@ internal static class PureWriter
                 case KtavArray arr:
                     if (arr.Items.Count == 0) { Out.Append(": []\n"); break; }
                     Out.Append(": [\n");
-                    _tasks.Add(new Task(Task.KPathPop, ""));
                     _tasks.Add(new Task(Task.KClose, indent, ']'));
                     _tasks.Add(new Task(Task.KItems, arr, 0, indent + 1, rootFirst: false));
-                    _tasks.Add(new Task(Task.KPathPush, key));
                     break;
                 case KtavObject obj:
                     if (obj.Entries.Count == 0) { Out.Append(": {}\n"); break; }
                     Out.Append(": {\n");
-                    _tasks.Add(new Task(Task.KPathPop, ""));
                     _tasks.Add(new Task(Task.KClose, indent, '}'));
                     _tasks.Add(new Task(Task.KPairs, obj, 0, indent + 1, isRoot: false));
-                    _tasks.Add(new Task(Task.KPathPush, key));
                     break;
             }
         }
@@ -303,27 +300,26 @@ internal static class PureWriter
     /// </summary>
     private readonly struct Task
     {
-        public const int KPathPush = 0, KPathPop = 1, KClose = 2, KPairs = 3, KItems = 4;
+        public const int KPathPop = 1, KClose = 2, KPairs = 3, KItems = 4;
 
         public readonly int Code;
         public readonly int Index, Indent;
         public readonly bool IsRoot, RootFirst;
         public readonly char Closer;
-        public readonly string? Key;
         public readonly KtavObject? Obj;
         public readonly KtavArray? Arr;
 
-        public Task(int code, string key)
-        { Code = code; Key = key; Index = 0; Indent = 0; IsRoot = false; RootFirst = false; Closer = '\0'; }
+        public Task(int code)
+        { Code = code; Index = 0; Indent = 0; IsRoot = false; RootFirst = false; Closer = '\0'; }
 
         public Task(int code, int indent, char closer)
-        { Code = code; Indent = indent; Closer = closer; Index = 0; IsRoot = false; RootFirst = false; Key = null; }
+        { Code = code; Indent = indent; Closer = closer; Index = 0; IsRoot = false; RootFirst = false; }
 
         public Task(int code, KtavObject obj, int index, int indent, bool isRoot)
-        { Code = code; Obj = obj; Index = index; Indent = indent; IsRoot = isRoot; RootFirst = false; Closer = '\0'; Key = null; }
+        { Code = code; Obj = obj; Index = index; Indent = indent; IsRoot = isRoot; RootFirst = false; Closer = '\0'; }
 
         public Task(int code, KtavArray arr, int index, int indent, bool rootFirst)
-        { Code = code; Arr = arr; Index = index; Indent = indent; RootFirst = rootFirst; IsRoot = false; Closer = '\0'; Key = null; }
+        { Code = code; Arr = arr; Index = index; Indent = indent; RootFirst = rootFirst; IsRoot = false; Closer = '\0'; }
     }
 
     /// <summary>render.rs forced_string_text: null for compounds.</summary>

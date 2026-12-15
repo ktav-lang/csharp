@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-REV = 'c1d569f60b7f64fe94b5f022082a52c0bcac194e'
+CORE_SHA256 = '5ed1219a040fa93ca1071085fd6660c94912fa911de7125ae01e2a1ca8f51257'
 TARGETS = {'x86_64-pc-windows-gnullvm': 'ktav_cabi-windows-amd64.dll', 'aarch64-pc-windows-gnullvm': 'ktav_cabi-windows-arm64.dll'}
 
 
@@ -30,8 +30,8 @@ def stage(evidence, output, target, source_ref):
         raise ValueError('evidence lock differs from the checked-out candidate Cargo.lock')
     import tomllib
     core = [item for item in tomllib.loads(evidence_lock.decode('utf-8'))['package'] if item['name'] == 'ktav']
-    if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') is not None or core[0].get('source') != 'git+https://github.com/ktav-lang/rust?rev=' + REV + '#' + REV:
-        raise ValueError('candidate core is not the pinned 0.9 git core (ABI 2)')
+    if len(core) != 1 or core[0].get('version') != '0.9.0' or core[0].get('checksum') != CORE_SHA256 or core[0].get('source') != 'registry+https://github.com/rust-lang/crates.io-index':
+        raise ValueError('candidate core is not the pinned 0.9 crate (ABI 2)')
     compiler = bundle['rust_compiler_builtins']
     runtimes = bundle['non_cargo_runtimes']
     if compiler['profile_sha256'] != '39cbf18420d5e0c0a35fb2d5e5fbed4db755488ea0ca11414944ead9fbabab92' or len(compiler['materials']) != 14 or compiler['compiler_builtins_license'] != 'MIT AND Apache-2.0 WITH LLVM-exception':
@@ -49,7 +49,7 @@ def stage(evidence, output, target, source_ref):
     asset = output / TARGETS[target]
     shutil.copyfile(binary, asset)
     shutil.copyfile(evidence / 'NOTICE.json', output / (asset.name + '.NOTICE.json'))
-    manifest = {**report, 'binary': asset.name, 'source_ref': source_ref, 'tooling_ref': source['tooling_ref'], 'target': target, 'sdk_archive_sha256': source['sdk_archive_sha256'], 'coverage': 'GNU native distribution role from the exact candidate source with the pinned git core (ABI 2); original metadata hook only. Complete runtime and compiler grant texts remain embedded and in the adjacent NOTICE.json. No historical asset repair.'}
+    manifest = {**report, 'binary': asset.name, 'source_ref': source_ref, 'tooling_ref': source['tooling_ref'], 'target': target, 'sdk_archive_sha256': source['sdk_archive_sha256'], 'coverage': 'GNU native distribution role from the exact candidate source with ktav 0.9.0 from crates.io (ABI 2); original metadata hook only. Complete runtime and compiler grant texts remain embedded and in the adjacent NOTICE.json. No historical asset repair.'}
     (output / (asset.name + '.NOTICE.manifest.json')).write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
     if asset.read_bytes() != binary.read_bytes():
         raise ValueError('staged release DLL differs')

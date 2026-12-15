@@ -60,7 +60,7 @@ internal static class PureRename
         int lineStart = colon;
         while (lineStart > 0 && src[lineStart - 1] != (byte)'\n' && src[lineStart - 1] != (byte)'\r') lineStart--;
         if (lineStart == 0) lineStart = PureUtf8.BomLen(src);
-        int keyStart = FindInlinePairStart(src, lineStart, colon, parent.Slot, parentPath.Count == 0);
+        int keyStart = target.Inline ? target.KeyStart : FindInlinePairStart(src, lineStart, colon, parent.Slot, parentPath.Count == 0);
         int keyEnd = colon;
         while (keyEnd > keyStart)
         {

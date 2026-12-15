@@ -129,7 +129,12 @@ internal static class PureKey
             {
                 string? err = ScanEscape(b, lo, hi, i2, out char ch, out int high, out int low, out int len);
                 if (err != null)
-                    throw PureError.BadEscapeSequence(line, err, spanS, spanE);
+                {
+                    int stop = Math.Min(hi, i2 + (i2 + 1 < hi && b[i2 + 1] == (byte)'u' ? 6 : 2));
+                    while (stop < hi && (b[stop] & 0xc0) == 0x80) stop++;
+                    long origin = spanE > b.Length ? spanS : 0;
+                    throw PureError.BadEscapeSequence(line, err, origin + i2, origin + stop);
+                }
                 if (len == 12)
                 {
                     sb.Append((char)high).Append((char)low);
@@ -440,14 +445,9 @@ internal static class PureKey
     /// <summary>decode_key_segment with the error raised with the given span/line.</summary>
     public static string DecodeKeySegmentChecked(byte[] b, int lo, int hi, int line, long s, long e)
     {
-        try
-        {
-            return DecodeKeySegment(b, lo, hi);
-        }
-        catch (PureError pe)
-        {
-            throw PureError.BadEscapeSequence(line, pe.Body ?? "?", s, e);
-        }
+        if (lo < hi && IsQuoteByte(b[lo]))
+            return ProcessEscapes(b, lo + 1, hi - 1, line, s, e);
+        return ProcessEscapes(b, lo, hi, line, s, e);
     }
 
     private static string ProcessEscapesNoLine(byte[] b, int lo, int hi)

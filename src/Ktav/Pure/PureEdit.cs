@@ -387,13 +387,7 @@ internal static class PureEdit
         return (int)v;
     }
 
-    /// <summary>Value equality for edit semantics. Objects compare BY KEY
-    /// (the reference's IndexMap PartialEq ignores insertion order — a
-    /// replacement that names the same pairs in a different order is an
-    /// equal value, so the no-op returns the source bytes unchanged);
-    /// arrays compare element-wise in order. Numeric lexemes compare as
-    /// exact text (conservative — a spelling-different numeric is "not
-    /// equal", which only ever fails closed through verification).</summary>
+    /// <summary>Порядок ключей и написание чисел значимы при редактировании.</summary>
     internal static bool EditValuesEqual(KtavValue a, KtavValue b)
     {
         if (ReferenceEquals(a, b)) return true;
@@ -407,24 +401,10 @@ internal static class PureEdit
             case KtavObject oa:
             {
                 if (b is not KtavObject ob || oa.Entries.Count != ob.Entries.Count) return false;
-                // Ordered fast path (the common case): identical key order
-                // is decided in one positional pass, no allocation.
-                bool sameOrder = true;
                 for (int i = 0; i < oa.Entries.Count; i++)
                 {
-                    if (oa.Entries[i].Key != ob.Entries[i].Key) { sameOrder = false; break; }
+                    if (oa.Entries[i].Key != ob.Entries[i].Key) return false;
                     if (!EditValuesEqual(oa.Entries[i].Value, ob.Entries[i].Value)) return false;
-                }
-                if (sameOrder) return true;
-                // Reordered: key-based comparison with a single Dictionary
-                // over `b` (Ordinal keys — duplicate keys are impossible
-                // post-parse), O(n) instead of a quadratic scan.
-                var index = new Dictionary<string, KtavValue>(ob.Entries.Count, StringComparer.Ordinal);
-                foreach (var f in ob.Entries) index.Add(f.Key, f.Value);
-                foreach (var e in oa.Entries)
-                {
-                    if (!index.TryGetValue(e.Key, out var matched)) return false;
-                    if (!EditValuesEqual(e.Value, matched)) return false;
                 }
                 return true;
             }
@@ -491,8 +471,8 @@ internal static class PureEdit
     {
         int start = pos;
         while (start > 0 && b[start - 1] != (byte)'\n' && b[start - 1] != (byte)'\r') start--;
-        int end = start;
-        while (end < b.Length && (b[end] == (byte)' ' || b[end] == (byte)'\t')) end++;
+        if (start == 0) start = PureUtf8.BomLen(b);
+        int end = PureUtf8.TrimStart(b, start, pos);
         return Txt(b, start, end);
     }
 
@@ -562,6 +542,8 @@ internal static class PureEdit
         public List<Node>? Items; // array
         public bool Inline;
         public Slot? Slot;
+        public Slot? Physical;
+        public int KeyStart;
 
         public bool IsArray => !IsObject && Items != null;
         public bool IsScalar => !IsObject && Items == null;
@@ -592,6 +574,7 @@ internal static class PureEdit
             {
                 var node = Entries[i].Value;
                 if (!node.IsObject) return null;
+                node.Physical ??= node.Slot;
                 node.Slot = null;
                 return node.Table;
             }
@@ -793,6 +776,7 @@ internal static class PureEdit
                         child = InlineChild(valueAbs, shi, lineNum, depth, bounds);
                         child.Slot = Slot.Pair(colonAbs, valueAbs, shi);
                     }
+                    child.KeyStart = slo;
                     InsertNodePair(node.Table, slo, colon, child, lineNum, slo, shi);
                 }
             }

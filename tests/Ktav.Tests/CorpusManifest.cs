@@ -23,13 +23,13 @@ internal sealed class CorpusManifest
             ["strict-lossy"] = 13,
         };
 
-    /// <summary>Spec 0.9 pinned counts (162 invalid include the 72 new
-    /// diagnostics09 fixtures: 30 EOF + 42 malformed UTF-8).</summary>
+    /// <summary>Spec 0.9 pinned counts (165 invalid include the 75 new
+    /// diagnostics09 fixtures: 30 EOF + 3 escape + 42 malformed UTF-8).</summary>
     internal static readonly IReadOnlyDictionary<string, int> PinnedCounts09 =
         new Dictionary<string, int>
         {
-            ["valid"] = 228,
-            ["invalid"] = 162,
+            ["valid"] = 240,
+            ["invalid"] = 165,
             ["unrepresentable"] = 5,
             ["parseable-unrepresentable"] = 4,
             ["strict-lossy"] = 13,

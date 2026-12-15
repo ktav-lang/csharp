@@ -28,7 +28,7 @@ internal static class PureRemove
         if (src == null) throw new ArgumentNullException(nameof(src));
         if (path.Count == 0 || PureEdit.LookupValue(original, path) == null)
             throw KtavException.EditNotFound();
-        var (root, _) = PureEdit.BuildPositionForRemove(src);
+        var (root, rootExplicit) = PureEdit.BuildPositionForRemove(src);
         var node = root;
         foreach (var seg in path)
         {
@@ -76,7 +76,7 @@ internal static class PureRemove
         var candidate = Splice(src, from, to);
         if (!Matches(candidate, expected))
         {
-            var materialized = MaterializeDottedParent(src, from, to, path, root, expected);
+            var materialized = PreserveParent(src, from, to, path, root, node, rootExplicit);
             if (materialized == null || !Matches(materialized, expected))
                 throw KtavException.EditUnsupported("semantic mismatch after removal splice; no lossless patch produced");
             candidate = materialized;
@@ -88,16 +88,19 @@ internal static class PureRemove
     {
         var (_, parents) = SplitLast(path);
         PureEdit.Node parent = root;
+        var physical = root.Slot;
         foreach (var key in parents)
         {
             if (parent.IsObject) parent = parent.Table!.Get(key) ?? throw KtavException.EditNotFound();
             else if (parent.IsArray) parent = parent.Items![PureEdit.ParseIndex(key)];
             else throw KtavException.EditNotFound();
+            var candidate = parent.Slot ?? parent.Physical;
+            if (candidate is { } range && range.B0 <= slot.A && slot.A < range.B1) physical = range;
         }
         int p0, p1;
-        if (parent.Slot.HasValue)
+        if (physical.HasValue)
         {
-            var ps = parent.Slot.Value;
+            var ps = physical.Value;
             if (ps.Kind == PureEdit.SlotKind.Block) throw KtavException.EditUnsupported("internal: inline target in block parent");
             p0 = ps.B0; p1 = ps.B1;
         }
@@ -152,71 +155,40 @@ internal static class PureRemove
     }
     private static void CollectMultiline(PureEdit.Node n, List<(int s, int e)> r) { if (n.IsScalar && n.Slot.HasValue && n.Slot.Value.Kind == PureEdit.SlotKind.Block) { r.Add((n.Slot.Value.B0, n.Slot.Value.End)); return; } if (n.IsObject) foreach (var e in n.Table!.Entries) CollectMultiline(e.Value, r); else if (n.IsArray) foreach (var x in n.Items!) CollectMultiline(x, r); }
 
-    private static byte[]? MaterializeDottedParent(byte[] src, int from, int to, IReadOnlyList<string> path, PureEdit.Node root, KtavValue expected)
+    private static byte[]? PreserveParent(byte[] src, int from, int to, IReadOnlyList<string> path,
+        PureEdit.Node root, PureEdit.Node node, bool rootExplicit)
     {
-        var direct = Splice(src, from, to);
-        if (Matches(direct, expected)) return direct;
-
-        var (_, parentPath) = SplitLast(path);
-        if (parentPath.Count == 0) return null;
-        var ancestors = new List<string>(parentPath);
-        int emptiedFrom = -1;
-        for (int start = 0; start < ancestors.Count; start++)
+        var slot = node.Slot!.Value;
+        string prefix = PureEdit.Txt(src, 0, from);
+        string Text(int start) => PureEdit.Txt(src, start, src.Length);
+        string result;
+        if (path.Count == 1 && !rootExplicit && !root.Inline && root.Items is { } items
+            && PureEdit.ParseIndex(path[0]) == 0)
         {
-            bool allEmpty = true;
-            for (int k = start; k < ancestors.Count; k++)
+            if (items.Count == 1) result = PureEdit.Txt(src, 0, slot.A) + "[]" + Text(slot.End);
+            else if (items[1].IsScalar && items[1].Slot is { Kind: PureEdit.SlotKind.Item } next)
+                result = prefix + PureEdit.Txt(src, to, next.A) + ":: " + Text(next.A);
+            else
             {
-                var at = PureEdit.LookupValue(expected, ancestors.GetRange(0, k + 1));
-                if (at is not KtavObject obj || obj.Entries.Count != 0) { allEmpty = false; break; }
+                string nl = PureEdit.DetectEol(src, from);
+                int end = items[items.Count - 1].Slot!.Value.End;
+                result = prefix + "[" + nl + PureEdit.Txt(src, to, end) + nl + "]" + Text(end);
             }
-            if (allEmpty) { emptiedFrom = start; break; }
         }
-        if (emptiedFrom < 0) return null;
-
-        int containerDepth = 0;
-        for (int i = 0; i < ancestors.Count; i++)
+        else if (slot.Kind == PureEdit.SlotKind.Pair || slot.HasAnchor)
         {
-            var n = root;
-            bool found = true;
-            for (int j = 0; j <= i; j++)
-            {
-                if (n.IsObject) n = n.Table!.Get(ancestors[j])!;
-                else if (n.IsArray)
-                {
-                    int index = PureEdit.ParseIndex(ancestors[j]);
-                    if (index < 0 || index >= n.Items!.Count) { found = false; break; }
-                    n = n.Items[index];
-                }
-                else { found = false; break; }
-                if (n == null) { found = false; break; }
-            }
-            if (found && n.Slot.HasValue) containerDepth = i + 1;
+            int start = node.Inline ? node.KeyStart : PureEdit.LineBounds(src, slot.A).Item1;
+            if (start == 0) start = PureUtf8.BomLen(src);
+            var parts = PureKey.SplitKeyPath(PureEdit.Txt(src, start, slot.A));
+            if (parts.Count < 2) return null;
+            int dot = slot.A - Encoding.UTF8.GetByteCount(parts[parts.Count - 1]) - 1;
+            int end = PureUtf8.TrimInline(src, start, dot).Item2;
+            result = PureEdit.Txt(src, 0, end) + ": {}" + Text(slot.End);
         }
-        if (emptiedFrom < containerDepth) return null;
-
-        int lineStart = from;
-        while (lineStart < to && (src[lineStart] == (byte)'\r' || src[lineStart] == (byte)'\n')) lineStart++;
-        int indentEnd = PureUtf8.TrimStart(src, lineStart, to);
-        string indent = PureUtf8.StrictUtf8.GetString(src, lineStart, indentEnd - lineStart);
-        var key = new StringBuilder();
-        for (int i = containerDepth; i < ancestors.Count; i++)
-        {
-            if (i > containerDepth) key.Append('.');
-            PureRender.PushEscapedKeySegment(ancestors[i], false, key);
-        }
-        var replacement = new StringBuilder();
-        replacement.Append(PureUtf8.StrictUtf8.GetString(src, from, lineStart - from));
-        replacement.Append(indent).Append(key).Append(": {}");
-        int eolStart = to;
-        if (eolStart > from && src[eolStart - 1] == (byte)'\n') { eolStart--; if (eolStart > from && src[eolStart - 1] == (byte)'\r') eolStart--; }
-        else if (eolStart > from && src[eolStart - 1] == (byte)'\r') eolStart--;
-        replacement.Append(PureUtf8.StrictUtf8.GetString(src, eolStart, to - eolStart));
-        var rep = PureUtf8.StrictUtf8.GetBytes(replacement.ToString());
-        var result = new byte[src.Length - (to - from) + rep.Length];
-        Buffer.BlockCopy(src, 0, result, 0, from); Buffer.BlockCopy(rep, 0, result, from, rep.Length);
-        Buffer.BlockCopy(src, to, result, from + rep.Length, src.Length - to);
-        return result;
+        else return null;
+        return PureUtf8.StrictUtf8.GetBytes(result);
     }
+
     private static bool Matches(byte[] bytes, KtavValue expected) { try { return PureEdit.EditValuesEqual(PureParser.ParseLax(bytes), expected); } catch (KtavException) { return false; } }
     private static KtavValue RemoveSemantic(KtavValue value, IReadOnlyList<string> path, int depth)
     {

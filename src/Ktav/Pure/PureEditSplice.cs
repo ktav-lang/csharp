@@ -40,7 +40,7 @@ internal static class PureEditSplice
         string wsRaw = "", wsPlain = "";
         if (slotKind != PureEdit.SlotKind.Block && !inlineItem)
         {
-            existingRaw = a + 1 < text.Length && text[a + 1] == (byte)':';
+            existingRaw = a + 1 < text.Length && text[a] == (byte)':' && text[a + 1] == (byte)':';
             if (existingRaw)
             {
                 if (a + 2 > b0) throw KtavException.EditUnsupported("internal: invalid raw marker range");
@@ -106,7 +106,9 @@ internal static class PureEditSplice
             }
             else
             {
-                plan = new Plan { From = b0, Body = InlineBody(replacement, forceString: !existingRaw) };
+                string encoded = InlineBody(replacement, forceString: !existingRaw);
+                string gap = !existingRaw && b0 == a + 1 && encoded.StartsWith(":", StringComparison.Ordinal) ? " " : "";
+                plan = new Plan { From = b0, Prefix0 = gap, Body = encoded };
             }
         }
         else if (slotKind == PureEdit.SlotKind.Block)
@@ -120,7 +122,7 @@ internal static class PureEditSplice
             var (body, desiredRaw) = PlanValue(replacement, pc);
             if (existingRaw == desiredRaw)
             {
-                string prefix = b0 == b1 && wsPlain.Length == 0 && wsRaw.Length == 0 ? " " : "";
+                string prefix = b0 == b1 && body.Length > 0 && (existingRaw ? wsRaw : wsPlain).Length == 0 ? " " : "";
                 plan = new Plan { From = b0, Prefix0 = prefix, Body = body };
             }
             else if (existingRaw && !desiredRaw && slotKind == PureEdit.SlotKind.Pair)
@@ -473,8 +475,8 @@ internal static class PureEditSplice
     private static string TrimSpTab(string line)
     {
         int lo = 0, hi = line.Length;
-        while (lo < hi && (line[lo] == ' ' || line[lo] == '\t')) lo++;
-        while (hi > lo && (line[hi - 1] == ' ' || line[hi - 1] == '\t')) hi--;
+        while (lo < hi && char.IsWhiteSpace(line[lo])) lo++;
+        while (hi > lo && char.IsWhiteSpace(line[hi - 1])) hi--;
         return line.Substring(lo, hi - lo);
     }
 
@@ -543,29 +545,41 @@ internal static class PureEditSplice
     private static string Reindent(string doc, string indent, string eol)
     {
         var outBuf = new StringBuilder(doc.Length);
-        bool inVerbatim = false;
+        var containers = new System.Collections.Generic.Stack<char>();
+        string? closer = null;
         bool first = true;
         int start = 0;
         while (start <= doc.Length)
         {
             int nl = doc.IndexOf('\n', start);
             string line = nl < 0 ? doc.Substring(start) : doc.Substring(start, nl - start);
-            if (!inVerbatim || TrimSpTab(line) == "))")
+            string token = TrimSpTab(line);
+            bool data = closer == "))" && token != closer;
+            if (closer != null)
             {
-                if (line.StartsWith("    ", StringComparison.Ordinal)) line = line.Substring(4);
+                if (token == closer) closer = null;
             }
-            bool verbatimOpen = line.EndsWith("((", StringComparison.Ordinal);
-            bool verbatimClose = TrimSpTab(line) == "))";
+            else
+            {
+                if (containers.Count > 0 && containers.Peek() == '{')
+                {
+                    byte[] bytes = PureUtf8.StrictUtf8.GetBytes(token);
+                    if (PureKey.FindUnescapedColon(bytes, 0, bytes.Length, out int colon))
+                        token = PureEdit.Txt(bytes, PureUtf8.TrimStart(bytes, colon + 1, bytes.Length), bytes.Length);
+                }
+                if (token == "((" || token == "(") closer = token == "((" ? "))" : ")";
+                else if (token == "{" || token == "[") containers.Push(token[0]);
+                else if (token == "}" || token == "]") containers.Pop();
+            }
+            if (!data && line.StartsWith("    ", StringComparison.Ordinal)) line = line.Substring(4);
             if (!first)
             {
                 outBuf.Append(eol);
-                bool skipPrefix = (inVerbatim && !verbatimClose) || line.Length == 0;
+                bool skipPrefix = data || line.Length == 0;
                 if (!skipPrefix) outBuf.Append(indent);
             }
             first = false;
             outBuf.Append(line);
-            if (verbatimOpen) inVerbatim = true;
-            else if (verbatimClose) inVerbatim = false;
             if (nl < 0) break;
             start = nl + 1;
         }
