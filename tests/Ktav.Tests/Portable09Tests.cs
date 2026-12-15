@@ -18,20 +18,22 @@ public class Portable09Tests
         var file = Environment.GetEnvironmentVariable("KTAV_PORTABLE");
         if (file == null) return; // Generated in the no-native job.
         using var doc = JsonDocument.Parse(File.ReadAllBytes(file));
-        Assert.That(doc.RootElement.GetArrayLength(), Is.EqualTo(1576));
+        Assert.That(doc.RootElement.GetArrayLength(), Is.EqualTo(1577));
         int i = 0;
+        var failures = new System.Collections.Generic.List<string>();
         foreach (var row in doc.RootElement.EnumerateArray())
         {
             try { Run(row); }
-            catch (Exception ex) { Assert.Fail($"case {i}: {row}: {ex}"); }
+            catch (Exception ex) { failures.Add($"case {i}: {row}: {ex.Message}"); }
             i++;
         }
+        if (failures.Count != 0) Assert.Fail(string.Join(Environment.NewLine, failures));
     }
 
     private static void Run(JsonElement row)
     {
         string op = row[0].GetString()!, src = row[1].GetString()!, path = row[2].GetString()!;
-        var arg = WireJson.Decode(Encoding.UTF8.GetBytes(row[3].GetString()!));
+        var arg = op == "utf8" ? KtavNull.Instance : WireJson.Decode(Encoding.UTF8.GetBytes(row[3].GetString()!));
         string want = row[4].GetString()!;
         var keys = row[5].EnumerateArray().Select(x => x.GetString()!).ToArray();
         switch (op)
@@ -85,6 +87,14 @@ public class Portable09Tests
                 break;
             case "trivia":
                 Assert.That(Ktav.Format(src, Pure) != Ktav.CanonicalFromSource(src, Pure), Is.EqualTo(want == "true"));
+                break;
+            case "utf8":
+                using (var raw = JsonDocument.Parse(row[3].GetString()!))
+                {
+                    var input = raw.RootElement.EnumerateArray().Select(x => x.GetByte()).ToArray();
+                    var utf8 = Assert.Throws<KtavException>(() => Ktav.LoadsUtf8(input, Pure))!;
+                    Assert.That(utf8.Error, Is.EqualTo("InvalidUtf8"));
+                }
                 break;
             case "invalid":
                 Assert.Throws<KtavException>(() => Ktav.Loads(src, Pure));

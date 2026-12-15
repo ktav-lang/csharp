@@ -40,7 +40,7 @@ internal static class PureEditSplice
         string wsRaw = "", wsPlain = "";
         if (slotKind != PureEdit.SlotKind.Block && !inlineItem)
         {
-            existingRaw = a + 1 < text.Length && text[a + 1] == (byte)':';
+            existingRaw = a + 1 < text.Length && text[a] == (byte)':' && text[a + 1] == (byte)':';
             if (existingRaw)
             {
                 if (a + 2 > b0) throw KtavException.EditUnsupported("internal: invalid raw marker range");
@@ -106,7 +106,9 @@ internal static class PureEditSplice
             }
             else
             {
-                plan = new Plan { From = b0, Body = InlineBody(replacement, forceString: !existingRaw) };
+                string encoded = InlineBody(replacement, forceString: !existingRaw);
+                string gap = !existingRaw && b0 == a + 1 && encoded.StartsWith(":", StringComparison.Ordinal) ? " " : "";
+                plan = new Plan { From = b0, Prefix0 = gap, Body = encoded };
             }
         }
         else if (slotKind == PureEdit.SlotKind.Block)
@@ -120,7 +122,7 @@ internal static class PureEditSplice
             var (body, desiredRaw) = PlanValue(replacement, pc);
             if (existingRaw == desiredRaw)
             {
-                string prefix = b0 == b1 && wsPlain.Length == 0 && wsRaw.Length == 0 ? " " : "";
+                string prefix = b0 == b1 && body.Length > 0 && (existingRaw ? wsRaw : wsPlain).Length == 0 ? " " : "";
                 plan = new Plan { From = b0, Prefix0 = prefix, Body = body };
             }
             else if (existingRaw && !desiredRaw && slotKind == PureEdit.SlotKind.Pair)
@@ -473,8 +475,8 @@ internal static class PureEditSplice
     private static string TrimSpTab(string line)
     {
         int lo = 0, hi = line.Length;
-        while (lo < hi && (line[lo] == ' ' || line[lo] == '\t')) lo++;
-        while (hi > lo && (line[hi - 1] == ' ' || line[hi - 1] == '\t')) hi--;
+        while (lo < hi && char.IsWhiteSpace(line[lo])) lo++;
+        while (hi > lo && char.IsWhiteSpace(line[hi - 1])) hi--;
         return line.Substring(lo, hi - lo);
     }
 
@@ -554,7 +556,14 @@ internal static class PureEditSplice
             {
                 if (line.StartsWith("    ", StringComparison.Ordinal)) line = line.Substring(4);
             }
-            bool verbatimOpen = line.EndsWith("((", StringComparison.Ordinal);
+            bool verbatimOpen = false;
+            if (!inVerbatim && line.EndsWith("((", StringComparison.Ordinal))
+            {
+                byte[] bytes = PureUtf8.StrictUtf8.GetBytes(line);
+                verbatimOpen = TrimSpTab(line) == "((" ||
+                    (PureKey.FindUnescapedColon(bytes, 0, bytes.Length, out int colon) &&
+                     PureUtf8.TrimStart(bytes, colon + 1, bytes.Length) == bytes.Length - 2);
+            }
             bool verbatimClose = TrimSpTab(line) == "))";
             if (!first)
             {

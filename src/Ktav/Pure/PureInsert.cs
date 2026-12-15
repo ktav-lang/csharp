@@ -125,6 +125,9 @@ internal static class PureInsert
                 string eol = PureEdit.DetectEol(src, insertAt);
                 bool hasContent = insertAt > 0;
                 bool hasFinalEol = src.Length > 0 && (src[src.Length - 1] == (byte)'\n' || src[src.Length - 1] == (byte)'\r');
+                if (!hasContent && entryText.StartsWith("﻿", StringComparison.Ordinal)
+                    && entryText.StartsWith(key + ":", StringComparison.Ordinal))
+                    entryText = "\"" + key + "\"" + entryText.Substring(key.Length);
                 string addition = !hasContent ? entryText
                     : hasFinalEol ? entryText + eol
                     : eol + entryText;

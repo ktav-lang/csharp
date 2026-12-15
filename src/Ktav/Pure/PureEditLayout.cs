@@ -128,9 +128,10 @@ internal static class PureEditLayout
             }
             else throw KtavException.EditNotFound();
 
-            if (node.Slot.HasValue)
+            if ((node.Slot ?? node.Physical) is { } owner)
             {
-                var (s, e) = SlotBody(node.Slot.Value);
+                var (s, e) = SlotBody(owner);
+                if (pos < s || pos > e) continue;
                 if ((node.IsObject || node.IsArray) && s >= 0 && e <= source.Length && s <= e &&
                     IsCompound(source, s, e) && !HasEol(source, s, e))
                     return (s, e);
@@ -264,6 +265,7 @@ internal static class PureEditLayout
                 var local = (Math.Max(changed.Item1 - valueOffset, 0),
                              Math.Max(changed.Item2 - valueOffset, 0));
                 outBuf.Append(prefixStr);
+                if (prefixStr.EndsWith(":", StringComparison.Ordinal)) outBuf.Append(' ');
                 var child = Expand(Slice(body, vLo, vHi), childIndent, eol, limit, local, force, depth + 1);
                 if (child == null) return null;
                 outBuf.Append(child);
@@ -424,8 +426,8 @@ internal static class PureEditLayout
     private static string TrimSpTab(string line)
     {
         int lo = 0, hi = line.Length;
-        while (lo < hi && (line[lo] == ' ' || line[lo] == '\t')) lo++;
-        while (hi > lo && (line[hi - 1] == ' ' || line[hi - 1] == '\t')) hi--;
+        while (lo < hi && char.IsWhiteSpace(line[lo])) lo++;
+        while (hi > lo && char.IsWhiteSpace(line[hi - 1])) hi--;
         return line.Substring(lo, hi - lo);
     }
 

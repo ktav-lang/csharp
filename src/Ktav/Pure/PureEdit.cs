@@ -471,8 +471,8 @@ internal static class PureEdit
     {
         int start = pos;
         while (start > 0 && b[start - 1] != (byte)'\n' && b[start - 1] != (byte)'\r') start--;
-        int end = start;
-        while (end < b.Length && (b[end] == (byte)' ' || b[end] == (byte)'\t')) end++;
+        if (start == 0) start = PureUtf8.BomLen(b);
+        int end = PureUtf8.TrimStart(b, start, pos);
         return Txt(b, start, end);
     }
 
@@ -542,6 +542,8 @@ internal static class PureEdit
         public List<Node>? Items; // array
         public bool Inline;
         public Slot? Slot;
+        public Slot? Physical;
+        public int KeyStart;
 
         public bool IsArray => !IsObject && Items != null;
         public bool IsScalar => !IsObject && Items == null;
@@ -572,6 +574,7 @@ internal static class PureEdit
             {
                 var node = Entries[i].Value;
                 if (!node.IsObject) return null;
+                node.Physical ??= node.Slot;
                 node.Slot = null;
                 return node.Table;
             }
@@ -773,6 +776,7 @@ internal static class PureEdit
                         child = InlineChild(valueAbs, shi, lineNum, depth, bounds);
                         child.Slot = Slot.Pair(colonAbs, valueAbs, shi);
                     }
+                    child.KeyStart = slo;
                     InsertNodePair(node.Table, slo, colon, child, lineNum, slo, shi);
                 }
             }

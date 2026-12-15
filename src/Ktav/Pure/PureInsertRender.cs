@@ -113,8 +113,8 @@ internal static class PureInsertRender
                     int nl = text.Value.IndexOf('\n', start);
                     string line = nl < 0 ? text.Value.Substring(start) : text.Value.Substring(start, nl - start);
                     int lo = 0, hi = line.Length;
-                    while (lo < hi && (line[lo] == ' ' || line[lo] == '\t')) lo++;
-                    while (hi > lo && (line[hi - 1] == ' ' || line[hi - 1] == '\t')) hi--;
+                    while (lo < hi && char.IsWhiteSpace(line[lo])) lo++;
+                    while (hi > lo && char.IsWhiteSpace(line[hi - 1])) hi--;
                     if (line.Substring(lo, hi - lo) == "))") return false;
                     if (nl < 0) break;
                     start = nl + 1;
