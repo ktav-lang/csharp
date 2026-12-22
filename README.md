@@ -148,7 +148,7 @@ immediately inside a bracket is dropped, which makes formatting a fixed
 point: `Format(Format(x)) == Format(x)`. For a document with no comments
 and no blank lines, the output equals `EmitCanonical(Loads(src))`.
 
-> **0.9.0 release candidate (unpublished):** These editing APIs and updated diagnostics ship in 0.9.0. Native backends require the pinned 0.9 core (ktav 0.9.0, crates.io, C ABI 2 for C-FFI); pure backends remain standalone.
+> **Since 0.9.0:** These editing APIs and updated diagnostics require version 0.9.0 or later. Native backends use the 0.9 core (C ABI 2 for C-FFI); pure backends remain standalone.
 
 ## Editing source text
 
@@ -183,9 +183,9 @@ Insert creates only a new final Object key under an existing Object parent: no o
 
 ### Source-edit cookbook
 
-These examples describe the unreleased 0.9 API, not the published 0.8.1 package. They illustrate replacement of existing values; insertion, removal and key renaming are documented in the source-edit API section. Each snippet is independent; Rust `?` assumes an enclosing `Result`-returning function. Go examples panic only for these fixed, known-valid inputs; applications should handle the returned error.
+These examples require version 0.9.0 or later. They illustrate replacement of existing values; insertion, removal and key renaming are documented in the source-edit API section. Each snippet is independent; Rust `?` assumes an enclosing `Result`-returning function. Go examples panic only for these fixed, known-valid inputs; applications should handle the returned error.
 
-The binding examples use the standalone pure backend, without a native binary. Native entry points accept the same paths and values: `ktav.EditValue` (Go), `Ktav.editValue` (Java), `KtavApi.EditValue(..., KtavBackend.Native)` (C#), `Ktav::editValue` (PHP), the package's native/FFI exports (JS), and `ktav.edit_value` (Python). C-ABI backends require ABI 2; PyO3/N-API/WASM require the matching preparing-0.9 core. Bun/Deno FFI calls return promises: use `await`; pure/Node/WASM examples shown here are synchronous.
+The binding examples use the standalone pure backend, without a native binary. Native entry points accept the same paths and values: `ktav.EditValue` (Go), `Ktav.editValue` (Java), `KtavApi.EditValue(..., KtavBackend.Native)` (C#), `Ktav::editValue` (PHP), the package's native/FFI exports (JS), and `ktav.edit_value` (Python). C-ABI backends require ABI 2; PyO3/N-API/WASM require the matching 0.9 core. Bun/Deno FFI calls return promises: use `await`; pure/Node/WASM examples shown here are synchronous.
 
 ```csharp
 using Ktav;
@@ -478,7 +478,7 @@ pure backend.
 - Linux distros must use glibc 2.17+ (zigbuild baseline). Alpine
   (musl) support is planned.
 
-The prepared **0.8.1** Windows native distribution uses genuine
+The **0.9.0** Windows native distribution uses genuine
 `x86_64-pc-windows-gnullvm` and `aarch64-pc-windows-gnullvm` targets with
 the pinned LLVM MinGW UCRT SDK, not the MSVC build path. The public
 `win-x64` / `win-arm64` RIDs and DLL filenames remain unchanged. Genuine
@@ -489,8 +489,8 @@ resource; raw sidecars and NuGet `runtimes/<rid>/NOTICE.json` plus
 `NOTICE.manifest.json` preserve the complete original materials and
 binary/source identities. Managed frameworks and dependencies are
 unchanged. Consumers do not need Rust or a native compiler; the pure
-managed backend remains self-contained. This preparation does not
-publish a package or replace historical release assets.
+managed backend remains self-contained.
+Assets of earlier releases are unchanged.
 
 ## License
 

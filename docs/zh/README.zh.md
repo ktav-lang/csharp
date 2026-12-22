@@ -144,7 +144,7 @@ global::Ktav.Ktav.Format("## why\na:   {x: 1}\n");
 因此格式化是一个不动点：`Format(Format(x)) == Format(x)`。对于没有注释、
 没有空行的文档，输出等同于 `EmitCanonical(Loads(src))`。
 
-> **0.9.0 候选版本（未发布）：** 这些编辑 API 和更新后的诊断包含在 0.9.0 中。原生后端需要固定的 0.9 核心（ktav 0.9.0, crates.io，C-FFI 使用 C ABI 2）；纯实现仍完全独立。
+> **自 0.9.0 起：** 这些编辑 API 和更新后的诊断需要 0.9.0 或更高版本。原生后端使用 0.9 核心（C-FFI 使用 C ABI 2）；纯实现仍完全独立。
 
 ## 编辑源文本
 
@@ -180,9 +180,9 @@ Insert 只在已存在的 Object 父级下创建新的末尾键：不覆盖、�
 
 ### 源文本编辑示例
 
-以下示例适用于尚未发布的 0.9 API，而非已发布的 0.8.1 包。这些示例展示已有值的替换；插入、删除及键重命名见源文本编辑 API 一节。各代码片段相互独立；Rust 的 `?` 假定外层函数返回 `Result`。Go 示例仅针对固定且有效的输入使用 panic；应用程序应处理返回的错误。
+以下示例需要 0.9.0 或更高版本。这些示例展示已有值的替换；插入、删除及键重命名见源文本编辑 API 一节。各代码片段相互独立；Rust 的 `?` 假定外层函数返回 `Result`。Go 示例仅针对固定且有效的输入使用 panic；应用程序应处理返回的错误。
 
-绑定示例使用无需原生二进制的独立纯实现。原生入口接收相同的路径和值：Go 的 `ktav.EditValue`、Java 的 `Ktav.editValue`、C# 的 `KtavApi.EditValue(..., KtavBackend.Native)`、PHP 的 `Ktav::editValue`、JS 包的 native/FFI 导出及 Python 的 `ktav.edit_value`。C ABI 后端要求 ABI 2；PyO3/N-API/WASM 要求兼容的 0.9 准备核心。Bun/Deno FFI 返回 promise，需要 `await`；此处 pure/Node/WASM 示例为同步调用。
+绑定示例使用无需原生二进制的独立纯实现。原生入口接收相同的路径和值：Go 的 `ktav.EditValue`、Java 的 `Ktav.editValue`、C# 的 `KtavApi.EditValue(..., KtavBackend.Native)`、PHP 的 `Ktav::editValue`、JS 包的 native/FFI 导出及 Python 的 `ktav.edit_value`。C ABI 后端要求 ABI 2；PyO3/N-API/WASM 要求兼容的 0.9 核心。Bun/Deno FFI 返回 promise，需要 `await`；此处 pure/Node/WASM 示例为同步调用。
 
 ```csharp
 using Ktav;
@@ -464,7 +464,7 @@ ABI 形态版本（自 0.9 的编辑导出起为 **2**）进行比对。较旧�
   `win-x64`、`win-arm64`。
 - Linux 发行版需 glibc 2.17+（zigbuild 基线）。Alpine（musl）支持已规划。
 
-准备中的 **0.8.1** Windows 原生分发使用真正的
+**0.9.0** Windows 原生分发使用真正的
 `x86_64-pc-windows-gnullvm` 和 `aarch64-pc-windows-gnullvm` 目标及固定的
 LLVM MinGW UCRT SDK，而非 MSVC 构建路径。公开的 `win-x64` / `win-arm64`
 RID 和 DLL 文件名保持不变。在暂存 raw 和 RID 载荷之前，真正的 x64/ARM64
@@ -472,8 +472,7 @@ RID 和 DLL 文件名保持不变。在暂存 raw 和 RID 载荷之前，真正�
 保留内嵌的 Cargo/std、Rust 编译器及 GNU runtime 源码/许可资源；raw 配套文件
 以及 NuGet 的 `runtimes/<rid>/NOTICE.json` 和 `NOTICE.manifest.json`
 保留完整原文及二进制/源码身份。托管框架和依赖保持不变。使用者无需 Rust
-或原生编译器；纯托管后端仍然自包含。这些准备不会发布软件包，也不会替换
-历史 release 资产。
+或原生编译器；纯托管后端仍然自包含。此前版本的 release 资产保持不变。
 
 ## 许可证
 
